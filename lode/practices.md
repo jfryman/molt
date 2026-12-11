@@ -44,8 +44,12 @@ Same shape as the maintainer's other public tools:
 3. A release workflow (to add) builds static binaries and a multi-arch image
    `ghcr.io/jfryman/molt:vX.Y.Z` with SBOM and provenance.
 4. `gh release create vX.Y.Z --notes-file <changelog section>`.
-5. Keep the internal GitLab copy identical: push the same `main` and tag there.
-   Never push branches only to that copy: its push mirror would publish them.
+5. Nothing to push elsewhere: the internal copy follows on its own (below).
+
+## Internal read-only copy
+The maintainer keeps a read-only copy of this repo on his internal GitLab. It pulls the default branch
+and tags from here on a schedule, so his lode reader (lode-runner) can read this lode without leaving his
+network. GitHub is the source of truth. Never push to the copy: a diverged copy is reset to GitHub.
 
 ## Canon
 - `canon/` holds the maintainer's design docs, requirements and decisions; code + lode derive from it.
