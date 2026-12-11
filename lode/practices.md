@@ -46,6 +46,8 @@ Same shape as the maintainer's other public tools:
 4. `gh release create vX.Y.Z --notes-file <changelog section>`.
 5. Keep the internal GitLab copy identical: push the same `main` and tag there.
    Never push branches only to that copy: its push mirror would publish them.
+   That push mirror (with its host keys) and its deploy key here are managed in the maintainer's
+   infra Terraform (`gitlab-projects` root), not in either UI. Change them there.
 
 ## Canon
 - `canon/` holds the maintainer's design docs, requirements and decisions; code + lode derive from it.
