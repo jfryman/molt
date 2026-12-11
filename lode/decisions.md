@@ -87,3 +87,8 @@ The earlier design's names (`rotation_age_seconds`, `rotation_drift`, ...) with 
    be written in any language.
 5. **Default deployment:** A) one `molt serve` per trust domain (recommended
    by D10) / B) one CronJob per provider running `molt rotate`.
+
+### Answers (maintainer, 2026-12-11)
+All five: **A**. Fingerprints are written back by molt via a PR/MR to the registry repo; run state lives in a
+molt-owned KV path in the secret store; Terraform-minted credentials are driven through Atlantis, opt-in per
+provider; plugins are compiled in (one static binary); the default deployment is one `molt serve` per trust domain.
