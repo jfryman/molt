@@ -1,0 +1,203 @@
+# molt: architecture
+
+## Requirements (each from a real rotation that went badly)
+
+| Pain | Requirement |
+|---|---|
+| An hour of hashing to find which store paths held a leaked token | Registry of every copy + fingerprints; `molt fingerprint --lookup` |
+| A value stored with a trailing newline broke auth | One canonicaliser; validated, check-and-set writes |
+| A pasted smart quote broke a comparison | Reject non-ASCII and inner whitespace; never "fix" |
+| Each consumer needed a different reload | Per-consumer refresh plugins |
+| "Does it work?" was a hand-made test | Per-provider probe; no probe = flagged in `molt plan` |
+| Old token kept with a hand-made reminder | Disable -> per-provider watch window -> approval -> delete |
+| Provider console is the only way to mint | Human step: notice + one stdin paste, rest automatic |
+| Leak scanners didn't know the token shape | Provider `shape` feeds scanner rules |
+| Status lived in chat | Event log + registry history as the audit trail |
+
+## Components
+
+```mermaid
+flowchart LR
+  subgraph repo[Git repo]
+    REG[registry.yaml<br/>paths + fingerprints]
+  end
+  subgraph molt[molt serve / molt CLI]
+    SCHED[scheduler] --> ENG[rotation engine<br/>state machine]
+    ENG --> FP[fingerprint<br/>canonicaliser]
+    ENG --> EVT[event log]
+    MET[/metrics + /healthz/]
+  end
+  REG -->|read| SCHED
+  ENG -->|registry update MR| REG
+  ENG -->|SecretStore| STORE[(OpenBao / Vault<br/>KV v2 + transit)]
+  FP -->|hmac via transit| STORE
+  ENG -->|Provider| PROV[provider APIs<br/>or human step]
+  ENG -->|Consumer| CONS[External Secrets<br/>rollout restart<br/>Atlantis / webhook]
+  ENG -->|Notifier| NOTE[Slack / Alertmanager<br/>webhook]
+  MET --> PROM[(Prometheus)]
+  EVT --> LOGS[(log store)]
+```
+
+## State machine
+
+The legal moves are the `transitions` table in `internal/rotation/states.go`;
+the engine refuses anything else.
+
+```mermaid
+stateDiagram-v2
+  [*] --> due
+  due --> plan
+  plan --> mint: fingerprints agree
+  plan --> hold: drift / report-only / not canonical
+  plan --> failed: read error
+  mint --> write: provider minted
+  mint --> await_human: no mint API
+  await_human --> write: value pasted
+  write --> refresh: CAS write to every copy
+  write --> hold: CAS conflict on first copy
+  write --> rollback: later copy failed
+  write --> failed: rejected value
+  refresh --> verify
+  refresh --> rollback
+  verify --> probe: every copy has new fp
+  verify --> rollback
+  probe --> keep: ok
+  probe --> rollback: fail, two_live
+  probe --> broken: fail, not two_live
+  rollback --> rolled_back: old restored + probes ok
+  rollback --> hold: restored after CAS conflict
+  rollback --> broken: restore or old probe failed
+  keep --> disable_old
+  disable_old --> watch
+  watch --> hold: old used after rotation
+  watch --> await_approval: window passed
+  watch --> delete_old: window passed, auto_delete opt-in
+  await_approval --> delete_old: approved
+  delete_old --> done
+  delete_old --> hold: delete failed
+```
+
+| Step | What happens | On failure |
+|---|---|---|
+| plan | read every copy, canonicalise, fingerprint; all equal and equal to the registry | hold (drift), nothing written |
+| mint | provider API, or a human-step notice and wait | failed |
+| write | canonicalise + shape check, then CAS write each copy at the version read in plan | first copy: hold/failed; later: rollback |
+| refresh | each consumer's refresh | rollback |
+| verify | read back every copy; fingerprint must be the new one | rollback |
+| probe | provider probe with the new value | two_live: rollback; else broken (page) |
+| rollback | store rollback to the plan-time version, refresh, probe the old value | broken (page) |
+| disable_old | provider disable, if it has one | warning, continue |
+| watch | until `watch_window`; provider last-used where known | old used: hold |
+| await_approval | a person runs `molt approve <id>` | waits |
+| delete_old | provider delete, or a human-step notice | hold |
+
+A run is persisted between steps (watch windows last days). The new value is
+only in memory; after a restart the engine reads it back from the first copy.
+
+## Fingerprints
+
+- Canonical form: strip leading/trailing ` \t\r\n`; reject empty, non-ASCII,
+  inner whitespace, control bytes, or a shape mismatch. Reject, never fix.
+- `sha256` (12 hex = 48 bits) for high-entropy values. Anyone can compute it offline.
+- `hmac` (16 hex) for low-entropy values (passwords, PINs), computed by the
+  store's transit/HMAC with a non-exportable key: no process holds the key, and
+  each comparison is an audited call. The registry refuses `sha256` on `entropy: low`.
+- `pubkey` for key pairs: the public key's SSH SHA256 fingerprint. Private keys
+  are never hashed.
+- A fingerprint proves equality, not validity: copies can match and both be
+  revoked. The probe decides validity. A 12-hex prefix is for "which of our
+  copies", not proof to a third party.
+
+## Scheduler and cadence
+
+- Due at `last_rotated + cadence`; overdue at due + 7 days (`molt plan` today).
+- `molt serve` ticks (default 5 min), starts at most one run per provider at a
+  time, adds jitter, and only starts runs inside an optional per-provider
+  `window` (working hours, so failures get eyes). Planned.
+- Drift check runs daily for every credential, `auto` or not.
+
+## Metrics (`/metrics`, planned)
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `molt_rotation_age_seconds` | credential, provider | now - last rotation |
+| `molt_rotation_cadence_seconds` | credential, provider | configured cadence |
+| `molt_rotation_due_timestamp_seconds` | credential, provider | when it is due |
+| `molt_rotation_drift` | credential, copy | 1 if this copy's fingerprint disagrees |
+| `molt_rotation_state` | credential, state | 1 for the run's current state |
+| `molt_rotation_runs_total` | credential, outcome | done, rolled_back, hold, broken, failed |
+| `molt_rotation_last_success_timestamp_seconds` | credential | last `done` |
+
+`molt serve` is long-running, so these are scraped, not pushed: no
+pushgateway and no `last_over_time` workarounds.
+
+## Tracing (OpenTelemetry, from day one)
+
+| Span | Parent | Attributes |
+|---|---|---|
+| `molt.rotation` (root, one per run) | caller / none | `molt.credential`, `molt.provider`, `molt.provider.type`; at the end `molt.outcome`, `molt.old_fp`, `molt.new_fp` |
+| `molt.<state>` (`molt.plan`, `molt.mint`, `molt.write`, `molt.refresh`, `molt.verify`, `molt.probe`, `molt.rollback`, `molt.disable_old`, `molt.watch`, `molt.await_*`, `molt.delete_old`) | root | `molt.next_state`; span events `molt.rollback`, `molt.hold`, `molt.broken`, `molt.failed` with `molt.reason` |
+| `molt.consumer.refresh` (one per consumer) | `molt.refresh` or `molt.rollback` | `molt.consumer.type`, `molt.consumer.index` |
+
+- Plugins receive the state span's context, so their HTTP/store calls nest under it.
+- Every event-log record carries `trace_id` and `span_id`, so an audit line opens
+  its trace in one click.
+- `broken` and `failed` set the root span status to Error.
+- Runs last days (watch windows). A run resumed in another process gets a new
+  root span **linked** to the original trace id (`Engine.Resume`).
+- Configuration is the standard `OTEL_*` environment (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `OTEL_SERVICE_NAME`, headers, `OTEL_SDK_DISABLED`). With no endpoint set, molt
+  uses the global no-op provider and exports nothing.
+- Planned: `molt_rotation_step_duration_seconds{step}` and
+  `molt_rotation_duration_seconds` histograms with **exemplars** carrying the
+  trace id, so a slow probe on a dashboard links to its trace.
+- Values never go into span names, attributes or events (tested).
+
+## Alerts (shipped as an example rules file, planned)
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `SecretRotationDue` | age > cadence | info |
+| `SecretRotationOverdue` | age > cadence + 7d | warning |
+| `SecretFingerprintDrift` | any `molt_rotation_drift == 1` for 30m | warning |
+| `SecretRotationBroken` | a run ended `broken` | page |
+| `SecretRotationApprovalPending` | `await_approval` for > 3d | info |
+| `MoltDown` | `up{job="molt"} == 0` for 15m | warning |
+
+## Audit trail
+
+1. **Registry history.** Each rotation updates `fingerprint.current`,
+   `previous` and `last_rotated` for that credential, so `git log -p` shows who
+   rotated what, when, from which fingerprint to which.
+2. **Event log.** Every transition is a JSON line (credential, from, to, note,
+   fingerprints, versions); no values. Shipped to stdout for the log stack and
+   kept with the run record.
+3. **Store audit.** Every read and write is attributable to molt's narrow
+   store identity in the store's audit device.
+
+## Run modes
+
+| Mode | Use |
+|---|---|
+| `molt fingerprint --stdin` | compare, triage leaks; no store access needed |
+| `molt plan` | offline dry run from the registry |
+| `molt drift` / `verify` | read-only: fingerprints of every copy vs the registry (planned) |
+| `molt rotate <id> [--paste]` | one run from a laptop or a CronJob (planned) |
+| `molt serve` | scheduler + `/metrics` + `/healthz` + approve/paste endpoints (planned) |
+
+## Least privilege
+
+- molt logs in with its workload identity (Kubernetes JWT, or AppRole off-cluster).
+  No static bootstrap token where JWT works.
+- **One store role per provider.** Each role can read/update only the registered
+  paths of that provider's credentials, read their metadata, and call
+  `transit/hmac/<key>`. No `list` on the mount, no `sys/`, no policy writes.
+- `molt policy` (planned) prints those policies from the registry, so the
+  access a credential grants is reviewed in the same change that adds it.
+- For real isolation run one `molt serve --providers <set>` per trust domain,
+  each with its own service account. One process holding every role is the
+  mega-credential this design avoids.
+- `cas_required` on every registered path, so a blind overwrite fails.
+- Minting credentials (e.g. an admin token that may rotate other tokens) live
+  at a path only that provider's role can read.
+- `restricted` credentials (unseal, break-glass) are never automatic.

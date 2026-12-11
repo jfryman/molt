@@ -1,0 +1,89 @@
+# molt: decisions
+
+Each entry: the decision, why, and what would change it. Newest last.
+
+## D1. A standalone, environment-agnostic service (2026-12-11)
+molt is its own public repo, not a script inside one environment's tooling.
+The same problem exists in more than one organisation, so the core knows no
+hostnames, paths or providers; environments plug in through the registry and
+plugins, and real setups live in `examples/` anonymised.
+
+## D2. Go (2026-12-11)
+The maintainer's other public tool is Python. molt is Go because it sits in
+the OpenBao/Vault/Atlantis/Kubernetes ecosystem (all Go, with mature client
+libraries), and a single static binary is easy to run as a CLI, a CronJob or
+a service. *Push back if* one language across the maintainer's tools matters
+more than that.
+
+## D3. Registry is a file in git (2026-12-11)
+Auditable by default: `git log -p` shows who changed what. Fingerprints and
+paths only, never values. Strict decoding refuses unknown keys, so a `value:`
+can't sneak in.
+
+## D4. Watch window is per provider (2026-12-11)
+Different providers have different "is the old one still used?" signals and
+risk. `watch_window` is required on every provider; no global default.
+
+## D5. Automatic by default; people only on failure (2026-12-11)
+Success is an event-log line. Notices go out for human steps, rollbacks,
+holds, pages and pending approvals.
+
+## D6. Deleting old credentials needs approval (2026-12-11)
+The default is `await_approval`. A provider can opt in to `auto_delete` once
+rotation has proven itself there, and only if it is two_live.
+
+## D7. Reject, never fix (2026-12-11)
+The canonicaliser strips ASCII whitespace at the ends and rejects anything
+else odd. A value that needs fixing was copied wrong, and a silent fix hides it.
+
+## D8. Fingerprint kinds by entropy (2026-12-11)
+sha256 prefix (12 hex) for high-entropy tokens; keyed HMAC via the store's
+transit for low-entropy values (a plain hash of a password can be brute-forced
+from the fingerprint); SSH public key fingerprints for key pairs.
+
+## D9. Rollback only when two_live (2026-12-11)
+If the provider revokes the old credential when minting a new one, restoring
+the old value is pointless: a failed probe is `broken` and pages.
+
+## D10. Store-side least privilege (2026-12-11)
+One store role per provider, generated from the registry; `cas_required` on
+every registered path; restricted credentials are never automatic. For real
+isolation, run one molt instance per trust domain with its own identity.
+
+## D11. Terraform stays the applier for Terraform-minted credentials (2026-12-11)
+molt doesn't run `terraform apply`. For credentials Terraform mints it opens a
+keeper-bump MR, checks the plan only replaces the registered resources, and
+lets Atlantis apply (the `atlantis` consumer/provider mode). Anything else in
+the plan is a hold.
+
+## D12. OpenTelemetry from day one (2026-12-11)
+A root span per run, a child span per state, a span per consumer refresh, and
+trace/span ids on every event-log record. Standard `OTEL_*` configuration;
+no-op unless an endpoint is set. Tests assert the span sequence with an
+in-memory exporter. Requested by the maintainer.
+
+## D13. Dependencies (2026-12-11)
+`gopkg.in/yaml.v3` (strict decoding), `golang.org/x/term` (no-echo paste),
+OpenTelemetry API/SDK + OTLP/HTTP exporter. Everything else is the standard library.
+
+## D14. Metric names (2026-12-11)
+The earlier design's names (`rotation_age_seconds`, `rotation_drift`, ...) with a
+`molt_` prefix, per Prometheus naming practice. Alert names stay generic
+(`SecretRotationDue`, `SecretFingerprintDrift`).
+
+## Open questions for the maintainer (A/B)
+1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
+   to the registry repo (needs a narrow git identity; recommended: keeps git
+   the single record) / B) molt keeps them in its own run state and the
+   registry stays hand-edited.
+2. **Where does `molt serve` keep run state** (watch windows last days)?
+   A) in the secret store, under a molt-owned KV path (recommended: no new
+   stateful dependency) / B) a local volume (SQLite).
+3. **Terraform-minted credentials:** A) molt drives Atlantis (keeper MR, plan
+   check, comment apply), opt-in per provider (recommended) / B) molt only
+   reports them as due, and people rotate through Terraform.
+4. **Plugin model:** A) compiled in, one static binary (recommended for now) /
+   B) external executables over a JSON stdin/stdout protocol, so plugins can
+   be written in any language.
+5. **Default deployment:** A) one `molt serve` per trust domain (recommended
+   by D10) / B) one CronJob per provider running `molt rotate`.

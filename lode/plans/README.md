@@ -1,0 +1,25 @@
+# molt: plans
+
+## Done (skeleton)
+- Repo, lode, CI (test, vet, gitleaks, canon-guard).
+- `fingerprint`, `registry`, `rotation` state machine (with fakes), plugin interfaces + catalog, OpenTelemetry tracing.
+- CLI: `molt fingerprint --stdin`, `molt plan`.
+
+## Next, in order
+| # | What | Done when |
+|---|---|---|
+| 1 | `openbao-kv2` store: KV v2 read/CAS write/rollback/metadata, transit HMAC, JWT + AppRole login | integration test against an OpenBao dev server in CI |
+| 2 | `molt drift` + `molt verify` (read-only) with `molt_rotation_*` metrics | drift on a dev server is detected and named per copy |
+| 3 | Run persistence + event log (JSON lines, trace ids) | a run survives a restart mid-watch |
+| 4 | `molt rotate <id> [--paste]` | the `manual` provider rotates end to end on a dev server |
+| 5 | `gitlab-pat` / `gitlab-project-token` providers + `external-secrets` and `k8s-rollout-restart` consumers | rotated against a GitLab test instance |
+| 6 | `molt serve`: scheduler, `/metrics` (with exemplars), `/healthz`, approve/paste endpoints | runs in kind with the example alerts |
+| 7 | `molt policy`: store policies generated from the registry | output reviewed against D10 |
+| 8 | Notifiers: Slack, Alertmanager, webhook | each sends a fixture notice to a fake server |
+| 9 | `dnsimple` provider (human step + `/whoami` probe), `atlantis` consumer (D11) | |
+| 10 | Release workflow: static binaries, multi-arch GHCR image with SBOM/provenance, signed tags | v0.1.0 |
+| 11 | Leak-scanner export: provider `shape` -> gitleaks rules | `molt gitleaks-rules` output passes gitleaks |
+
+## Not planned
+- Storing values anywhere but the secret store.
+- Running `terraform apply` directly (D11).

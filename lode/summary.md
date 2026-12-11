@@ -1,0 +1,36 @@
+---
+owns: molt, molt registry, molt fingerprint, rotation state machine, molt plugins, molt serve, molt releases
+not-owns: a deployment's own registry and store policies -> the repo that deploys molt
+---
+# molt: summary
+
+molt rotates static credentials (API tokens, keys, generated passwords) that
+live in a secret store such as OpenBao or Vault. A reviewed YAML registry lists
+each credential's copies, consumers and fingerprints, never its value. A state
+machine mints a new value, writes it with check-and-set, refreshes consumers,
+probes it, and keeps it or rolls back. The old credential is disabled, watched
+for a per-provider window, then deleted with approval. It is meant to run next
+to OpenBao/Vault and Atlantis in any environment; nothing environment-specific
+lives in code or defaults.
+
+## Current state (2026-12, pre-release)
+
+| Area | State |
+|---|---|
+| Design | [architecture.md](architecture.md), [registry.md](registry.md), [plugins.md](plugins.md), [decisions.md](decisions.md) |
+| `molt fingerprint --stdin` | works: canonical form, sha256 prefix, registry shape, `--lookup` |
+| `molt plan` | works: offline dry run over a registry (age, due/overdue, path per credential) |
+| Registry | strict YAML load + validation (unknown keys such as `value` are errors) |
+| State machine | `internal/rotation`: pure logic, tested with fakes (rollback, watch, approve, delete, drift, CAS) |
+| Plugin interfaces | `plugin/`: SecretStore, Provider, Consumer, Notifier + a catalog of first types (descriptors only) |
+| Real plugins | none yet: OpenBao KV v2 is next ([plans](plans/README.md)) |
+| `rotate`, `drift`, `verify`, `serve` | not implemented; exit code 3 |
+| Releases | none yet; GHCR image + signed tags later, same shape as the maintainer's other public repos |
+
+## Where it came from
+
+A real incident: a leaked provider token that had to be found in several
+store paths by hand-hashing, a value stored with a trailing newline, three
+consumers that each needed a different reload, and an old token kept with no
+plan to delete it. Each pain became a requirement; see
+[architecture.md](architecture.md) "Requirements".

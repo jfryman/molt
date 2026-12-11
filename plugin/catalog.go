@@ -1,0 +1,71 @@
+package plugin
+
+import "sort"
+
+// Kind of plugin.
+type Kind string
+
+const (
+	KindStore    Kind = "store"
+	KindProvider Kind = "provider"
+	KindConsumer Kind = "consumer"
+	KindNotifier Kind = "notifier"
+)
+
+// Descriptor describes a plugin type without instantiating it, so the registry
+// can be validated and planned offline. Required lists config keys the
+// registry entry must set.
+type Descriptor struct {
+	Kind     Kind
+	Type     string
+	Summary  string
+	Caps     Capabilities // providers only
+	Required []string
+	// Implemented is false while only the descriptor exists (skeleton).
+	Implemented bool
+}
+
+var builtin = []Descriptor{
+	{Kind: KindStore, Type: "openbao-kv2", Summary: "OpenBao or Vault KV v2 (check-and-set writes), transit/hmac for keyed fingerprints", Required: []string{"address", "mount"}},
+
+	{Kind: KindProvider, Type: "dnsimple", Summary: "DNSimple account token: minted in the console (human step), probed via /whoami",
+		Caps: Capabilities{Probe: true, TwoLive: true}},
+	{Kind: KindProvider, Type: "gitlab-pat", Summary: "GitLab personal access token via the rotate API (revokes the old token)",
+		Caps: Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true}, Required: []string{"url"}},
+	{Kind: KindProvider, Type: "gitlab-project-token", Summary: "GitLab project access token via the rotate API",
+		Caps: Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true}, Required: []string{"url", "project"}},
+	{Kind: KindProvider, Type: "manual", Summary: "anything else: a person mints, disables and deletes; molt writes, refreshes and tracks",
+		Caps: Capabilities{TwoLive: true}},
+
+	{Kind: KindConsumer, Type: "external-secrets", Summary: "External Secrets Operator force-sync, waits for the Secret to change", Required: []string{"namespace", "name"}},
+	{Kind: KindConsumer, Type: "k8s-rollout-restart", Summary: "kubectl rollout restart of a Deployment/StatefulSet/DaemonSet", Required: []string{"namespace", "kind", "name"}},
+	{Kind: KindConsumer, Type: "atlantis", Summary: "Atlantis/Terraform: re-render tfvars or drive a keeper MR through Atlantis", Required: []string{"repo"}},
+	{Kind: KindConsumer, Type: "webhook", Summary: "POST to a URL; 2xx = refreshed", Required: []string{"url"}},
+	{Kind: KindConsumer, Type: "none", Summary: "reads the store on every run; nothing to do"},
+
+	{Kind: KindNotifier, Type: "slack", Summary: "Slack incoming webhook or bot message", Required: []string{"webhook_url_from"}},
+	{Kind: KindNotifier, Type: "alertmanager", Summary: "post alerts to Alertmanager's API", Required: []string{"url"}},
+	{Kind: KindNotifier, Type: "webhook", Summary: "POST the Notice as JSON", Required: []string{"url"}},
+}
+
+// Lookup returns the descriptor for a kind and type.
+func Lookup(k Kind, typ string) (Descriptor, bool) {
+	for _, d := range builtin {
+		if d.Kind == k && d.Type == typ {
+			return d, true
+		}
+	}
+	return Descriptor{}, false
+}
+
+// Types lists the known types of a kind, sorted.
+func Types(k Kind) []string {
+	var out []string
+	for _, d := range builtin {
+		if d.Kind == k {
+			out = append(out, d.Type)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

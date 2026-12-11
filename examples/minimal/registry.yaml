@@ -1,0 +1,37 @@
+# The smallest useful molt registry: one store, one provider, one credential.
+# Fingerprints and paths only. Never put a secret value in this file.
+version: 1
+
+stores:
+  vault:
+    type: openbao-kv2
+    config:
+      address: https://vault.example.com:8200
+      mount: secret
+
+providers:
+  gitlab:
+    type: gitlab-pat
+    shape: 'glpat-[A-Za-z0-9_-]{20,}'
+    watch_window: 7d
+    config:
+      url: https://gitlab.example.com
+
+credentials:
+  ci-bot-token:
+    provider: gitlab
+    owner: platform-team
+    description: token the CI bot uses to open merge requests
+    cadence: 90d
+    auto: true
+    provider_id: "1234"          # the provider's own (non-secret) token id
+    last_rotated: 2026-10-01T00:00:00Z
+    fingerprint:
+      kind: sha256
+      len: 12
+      current: unknown            # filled in by `molt drift` / `molt rotate`
+    copies:
+      - {store: vault, path: ci/bot, field: token}
+    consumers:
+      - type: external-secrets
+        config: {namespace: ci, name: bot-token}

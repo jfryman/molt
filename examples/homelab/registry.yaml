@@ -1,0 +1,130 @@
+# An anonymised small-lab setup: two OpenBao servers (a "core" one outside the
+# cluster and a "cluster" one inside it), Kubernetes with External Secrets,
+# Atlantis running Terraform, and a mix of API and console-only providers.
+# Every hostname, path, id and fingerprint here is made up.
+version: 1
+
+stores:
+  core:
+    type: openbao-kv2
+    config:
+      address: https://bao-core.lab.example:8200
+      mount: secret
+      transit_mount: transit        # keyed (hmac) fingerprints
+      hmac_key: molt-fingerprint    # non-exportable transit key
+      auth: kubernetes-jwt
+      role: molt-core
+  cluster:
+    type: openbao-kv2
+    config:
+      address: https://bao-cluster.lab.example:8200
+      mount: secret
+      auth: kubernetes-jwt
+      role: molt-cluster
+
+providers:
+  dns:
+    type: dnsimple                  # console-only mint: a person pastes, molt does the rest
+    shape: 'dnsimple_[a-z]_[A-Za-z0-9]{32}'
+    watch_window: 30d
+  gitlab:
+    type: gitlab-pat
+    shape: 'glpat-[A-Za-z0-9_-]{20,}'
+    watch_window: 7d
+    config:
+      url: https://gitlab.lab.example
+  gitlab-projects:
+    type: gitlab-project-token
+    shape: 'glpat-[A-Za-z0-9_-]{20,}'
+    watch_window: 7d
+    config:
+      url: https://gitlab.lab.example
+      project: "42"
+  storage-console:
+    type: manual                    # object storage key made by hand today
+    watch_window: 14d
+
+notifiers:
+  chat:
+    type: slack
+    severities: [action, warning, page]
+    config:
+      webhook_url_from: core:secret/molt/slack#webhook_url   # a store reference, not a value
+  pager:
+    type: alertmanager
+    severities: [page]
+    config:
+      url: http://alertmanager.monitoring.svc:9093
+
+credentials:
+  dns-account-token:
+    provider: dns
+    owner: lab-admin
+    description: DNS-01 challenges (cert-manager, an ACME renewer) and the DNS Terraform root
+    cadence: 365d
+    auto: true                      # everything after the paste is automatic
+    last_rotated: 2026-12-01T00:00:00Z
+    fingerprint: {kind: sha256, len: 12, current: 0a1b2c3d4e5f, previous: 5f4e3d2c1b0a}
+    copies:
+      - {store: core, path: dns/api-token, field: token}
+      - {store: cluster, path: atlantis/dns, field: dns_token}
+    consumers:
+      - type: external-secrets
+        config: {namespace: cert-manager, name: dns-webhook-token}
+      - type: none                  # the ACME renewer reads the store on every run
+      - type: atlantis
+        config: {repo: infra/terraform, mode: tfvars, namespace: atlantis, name: atlantis-credentials}
+
+  renovate-token:
+    provider: gitlab
+    owner: lab-admin
+    cadence: 180d
+    auto: true
+    provider_id: "101"
+    last_rotated: 2026-06-01T00:00:00Z
+    fingerprint: {kind: sha256, len: 12, current: unknown}
+    copies:
+      - {store: cluster, path: renovate/gitlab, field: token}
+    consumers:
+      - type: external-secrets
+        config: {namespace: renovate, name: renovate-env}
+
+  deploy-bot-token:
+    provider: gitlab-projects
+    owner: lab-admin
+    cadence: 90d
+    auto: true
+    provider_id: "202"
+    last_rotated: 2026-11-20T00:00:00Z
+    fingerprint: {kind: sha256, len: 12, current: unknown}
+    copies:
+      - {store: core, path: deploy-bot/gitlab, field: token}
+    consumers:
+      - type: external-secrets
+        config: {namespace: deploy-bot, name: deploy-bot-gitlab}
+      - type: k8s-rollout-restart
+        config: {namespace: deploy-bot, kind: Deployment, name: deploy-bot}
+
+  backup-readonly-key:
+    provider: storage-console
+    owner: lab-admin
+    cadence: 180d
+    auto: false                     # report only until a probe exists
+    fingerprint: {kind: sha256, len: 12, current: unknown}
+    copies:
+      - {store: cluster, path: observability/backup-exporter, field: application_key}
+    consumers:
+      - type: external-secrets
+        config: {namespace: monitoring, name: backup-exporter}
+
+  break-glass-admin:
+    provider: storage-console
+    owner: lab-admin
+    description: a human admin password; low entropy, so hmac fingerprints only
+    cadence: 365d
+    auto: false
+    restricted: true                # never automatic
+    entropy: low
+    fingerprint: {kind: hmac, len: 16, current: unknown}
+    copies:
+      - {store: core, path: break-glass/admin, field: password}

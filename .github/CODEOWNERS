@@ -1,0 +1,3 @@
+# Code owners. /canon/ rule added by the canon scaffold.
+# canon/ is James's (lode/practices.md "Canon"); agents never edit it.
+/canon/ @jfryman
