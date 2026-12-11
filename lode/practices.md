@@ -44,10 +44,11 @@ Same shape as the maintainer's other public tools:
 3. A release workflow (to add) builds static binaries and a multi-arch image
    `ghcr.io/jfryman/molt:vX.Y.Z` with SBOM and provenance.
 4. `gh release create vX.Y.Z --notes-file <changelog section>`.
-5. Keep the internal GitLab copy identical: push the same `main` and tag there.
-   Never push branches only to that copy: its push mirror would publish them.
-   That push mirror (with its host keys) and its deploy key here are managed in the maintainer's
-   infra Terraform (`gitlab-projects` root), not in either UI. Change them there.
+5. The internal GitLab copy follows `main` automatically: `.github/workflows/gitlab-mirror.yml`
+   pushes it on every push to `main` (main only, no tags, no PRs). It never force-pushes, so a red
+   run means the copy diverged: fix it by hand, then re-run. URL and token (repo variable
+   `GITLAB_MIRROR_URL`, secret `GITLAB_MIRROR_TOKEN`) are managed in the maintainer's infra
+   Terraform (`gitlab-projects` root). Never push to the copy directly.
 
 ## Canon
 - `canon/` holds the maintainer's design docs, requirements and decisions; code + lode derive from it.

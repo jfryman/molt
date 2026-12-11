@@ -1,0 +1,42 @@
+name: gitlab-mirror
+
+# GitHub is the source of truth. This pushes `main` to the maintainer's internal
+# GitLab copy, which builds it on private runners. It runs only on pushes to this repository, never
+# on pull_request / pull_request_target, so outside contributions can't reach those runners.
+# Never force-pushes: if the copy's `main` has diverged, the push fails and this run goes red.
+# URL and token come from the repository variable GITLAB_MIRROR_URL and secret GITLAB_MIRROR_TOKEN
+# (both managed outside this repo; see lode/practices.md).
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitlab-mirror
+  cancel-in-progress: false
+
+jobs:
+  push:
+    if: github.repository == 'jfryman/molt' && vars.GITLAB_MIRROR_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Push to the internal GitLab copy
+        env:
+          GITLAB_MIRROR_URL: ${{ vars.GITLAB_MIRROR_URL }}
+          GITLAB_MIRROR_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}
+        run: |
+          # The token stays in the environment: the helper reads it when git asks, so it never lands
+          # in a URL, the git config or the log.
+          git config --global credential.helper \
+            '!f() { test "$1" = get && echo username=oauth2 && echo "password=${GITLAB_MIRROR_TOKEN}"; }; f'
+          git fetch --quiet origin main
+          git push "$GITLAB_MIRROR_URL" "refs/remotes/origin/main:refs/heads/main"
+
