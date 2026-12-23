@@ -43,36 +43,43 @@ func (s *fakeStore) current(path string) string {
 	return h[len(h)-1]
 }
 
-func (s *fakeStore) Read(_ context.Context, r plugin.CopyRef) (plugin.Secret, error) {
-	h := s.hist[r.Path]
-	if len(h) == 0 {
-		return plugin.Secret{}, errors.New("not found")
-	}
-	return plugin.Secret{Value: []byte(h[len(h)-1]), Version: len(h)}, nil
+func (s *fakeStore) Read(ctx context.Context, r plugin.CopyRef) (plugin.Secret, error) {
+	return s.ReadVersion(ctx, r, len(s.hist[r.Path]))
 }
 
-func (s *fakeStore) Write(_ context.Context, r plugin.CopyRef, v []byte, cas int) (int, error) {
-	if err := s.writeErr[r.Path]; err != nil {
+func (s *fakeStore) ReadVersion(_ context.Context, r plugin.CopyRef, v int) (plugin.Secret, error) {
+	h := s.hist[r.Path]
+	if v < 1 || v > len(h) {
+		return plugin.Secret{}, plugin.ErrNotFound
+	}
+	return plugin.Secret{Value: []byte(h[v-1]), Version: v}, nil
+}
+
+func (s *fakeStore) Write(_ context.Context, path string, _ []string, v []byte, cas int) (int, error) {
+	if err := s.writeErr[path]; err != nil {
 		return 0, err
 	}
-	if s.casFail[r.Path] || cas != len(s.hist[r.Path]) {
+	if s.casFail[path] || cas != len(s.hist[path]) {
 		return 0, plugin.ErrCASConflict
 	}
-	s.put(r.Path, string(v))
-	return len(s.hist[r.Path]), nil
+	s.put(path, string(v))
+	return len(s.hist[path]), nil
 }
 
-func (s *fakeStore) Rollback(_ context.Context, r plugin.CopyRef, version int) error {
-	h := s.hist[r.Path]
+func (s *fakeStore) Rollback(_ context.Context, path string, _ []string, version, cas int) (int, error) {
+	h := s.hist[path]
 	if version < 1 || version > len(h) {
-		return errors.New("no such version")
+		return 0, plugin.ErrNotFound
 	}
-	s.put(r.Path, h[version-1])
-	return nil
+	if cas != len(h) {
+		return 0, plugin.ErrCASConflict
+	}
+	s.put(path, h[version-1])
+	return len(h) + 1, nil
 }
 
-func (s *fakeStore) Metadata(_ context.Context, r plugin.CopyRef) (plugin.Metadata, error) {
-	return plugin.Metadata{CurrentVersion: len(s.hist[r.Path])}, nil
+func (s *fakeStore) Metadata(_ context.Context, path string) (plugin.Metadata, error) {
+	return plugin.Metadata{CurrentVersion: len(s.hist[path])}, nil
 }
 
 type fakeProvider struct {
@@ -82,6 +89,7 @@ type fakeProvider struct {
 	disabled  []string
 	deleted   []string
 	probed    []string
+	onProbe   func() // runs before the first probe answers
 }
 
 func (p *fakeProvider) Capabilities() plugin.Capabilities { return plugin.Capabilities{} }
@@ -89,6 +97,10 @@ func (p *fakeProvider) Mint(context.Context, plugin.CredentialRef) (plugin.Minte
 	return plugin.Minted{Value: []byte(p.mintValue), ProviderID: "id-new"}, nil
 }
 func (p *fakeProvider) Probe(_ context.Context, _ plugin.CredentialRef, v []byte) error {
+	if f := p.onProbe; f != nil {
+		p.onProbe = nil
+		f()
+	}
 	p.probed = append(p.probed, string(v))
 	if p.bad[string(v)] {
 		return errors.New("401 unauthorized")
@@ -132,7 +144,7 @@ func (n *fakeNotifier) has(sev plugin.Severity) bool {
 const regTmpl = `
 version: 1
 stores:
-  primary: {type: openbao-kv2, config: {address: "https://store.example.test", mount: secret}}
+  primary: {type: openbao-kv2, config: {address: "https://store.example.test", mount: secret, auth: token, token_env: T}}
 providers:
   api:
     type: gitlab-pat
@@ -417,6 +429,23 @@ func TestReportOnlyHolds(t *testing.T) {
 	h.eng.Registry.Credentials["tok"].Auto = false
 	if r := h.run(); r.State != Hold {
 		t.Fatalf("auto:false rotated: %s", r.State)
+	}
+}
+
+// A write by someone else after ours must survive a rollback.
+func TestRollbackNeverOverwritesSomeoneElse(t *testing.T) {
+	const theirs = "demo_t_THEIRSTHEIRSTHEIRSTHEIRS"
+	h := newHarness(t, "console", true, false)
+	h.prov.bad[newVal] = true
+	h.prov.onProbe = func() { h.store.put("app/a", theirs) }
+	r := h.run()
+	r.Paste([]byte(newVal))
+	h.advance(r)
+	if h.store.current("app/a") != theirs {
+		t.Fatal("rollback overwrote someone else's write")
+	}
+	if r.State != Broken || !h.note.has(plugin.Page) {
+		t.Fatalf("want broken + page, got %s (%s)", r.State, path(r))
 	}
 }
 

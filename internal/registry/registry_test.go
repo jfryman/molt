@@ -22,7 +22,7 @@ func TestExamplesValidate(t *testing.T) {
 const base = `
 version: 1
 stores:
-  s: {type: openbao-kv2, config: {address: "https://x.example", mount: secret}}
+  s: {type: openbao-kv2, config: {address: "https://x.example", mount: secret, auth: token, token_env: T}}
 providers:
   p: {type: manual, watch_window: 7d, shape: 'x_[a-z]+'}
 credentials:
@@ -59,7 +59,7 @@ func TestRejects(t *testing.T) {
 		{"md5", "{kind: sha256}", "{kind: md5}", "unknown"},
 		{"no watch window", "watch_window: 7d, ", "", "watch_window: required"},
 		{"unknown plugin", "type: manual", "type: nope", "unknown provider"},
-		{"missing plugin config", "mount: secret", "x: y", "config.mount: required"},
+		{"missing plugin config", "mount: secret, ", "", "config.mount: required"},
 		{"bad duration", "cadence: 30d", "cadence: soon", "bad duration"},
 		{"bad version", "version: 1", "version: 2", "version"},
 		{"two_live widened", "type: manual,", "type: gitlab-pat, config: {url: u}, two_live: true,", "only false"},

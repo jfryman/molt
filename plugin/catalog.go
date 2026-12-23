@@ -26,7 +26,7 @@ type Descriptor struct {
 }
 
 var builtin = []Descriptor{
-	{Kind: KindStore, Type: "openbao-kv2", Summary: "OpenBao or Vault KV v2 (check-and-set writes), transit/hmac for keyed fingerprints", Required: []string{"address", "mount"}},
+	{Kind: KindStore, Type: "openbao-kv2", Summary: "OpenBao or Vault KV v2 (check-and-set writes), transit/hmac for keyed fingerprints", Required: []string{"address", "mount", "auth"}, Implemented: true},
 
 	{Kind: KindProvider, Type: "dnsimple", Summary: "DNSimple account token: minted in the console (human step), probed via /whoami",
 		Caps: Capabilities{Probe: true, TwoLive: true}},

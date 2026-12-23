@@ -8,6 +8,9 @@ stores:
     config:
       address: https://vault.example.com:8200
       mount: secret
+      auth: approle
+      role_id: molt-example-role          # an identifier, not a secret
+      secret_id_file: /run/secrets/molt/secret-id
 
 providers:
   gitlab:

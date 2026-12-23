@@ -71,6 +71,13 @@ The earlier design's names (`rotation_age_seconds`, `rotation_drift`, ...) with 
 `molt_` prefix, per Prometheus naming practice. Alert names stay generic
 (`SecretRotationDue`, `SecretFingerprintDrift`).
 
+## D15. The OpenBao client is the standard library (2026-12-23)
+molt needs seven API calls. A small `net/http` client keeps the binary small,
+and it gives control over three things that matter here: no redirect ever gets
+the token, no request body or unknown server message ends up in an error, and
+"refused" is separate from "no answer". *Push back if* molt needs response
+wrapping, or many more endpoints.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

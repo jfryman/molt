@@ -23,7 +23,7 @@ lives in code or defaults.
 | Registry | strict YAML load + validation (unknown keys such as `value` are errors) |
 | State machine | `internal/rotation`: pure logic, tested with fakes (rollback, watch, approve, delete, drift, CAS) |
 | Plugin interfaces | `plugin/`: SecretStore, Provider, Consumer, Notifier + a catalog of first types (descriptors only) |
-| Real plugins | none yet: OpenBao KV v2 is next ([plans](plans/README.md)) |
+| Real plugins | `openbao-kv2` store: read, check-and-set write, rollback, metadata, transit HMAC, JWT and AppRole login |
 | `rotate`, `drift`, `verify`, `serve` | not implemented; exit code 3 |
 | Releases | none yet; GHCR image + signed tags later, same shape as the maintainer's other public repos |
 

@@ -5,8 +5,9 @@
 - Go, module `github.com/jfryman/molt`. Standard library first; each new
   dependency needs a line in [decisions.md](decisions.md).
 - Layout: `cmd/molt` (main), `internal/cli`, `internal/fingerprint`,
-  `internal/registry`, `internal/rotation` (state machine), `plugin/`
-  (public interfaces, so third parties can implement them).
+  `internal/registry`, `internal/rotation` (state machine), `internal/baotest`
+  (test server), `plugin/` (public interfaces, so third parties can implement
+  them) with the built-in ones below it (`plugin/store/openbao`).
 - The state machine's legal moves are the `transitions` table in
   `internal/rotation/states.go`. A new state or edge changes that table, its
   test, and the diagram in [architecture.md](architecture.md) in one commit.
@@ -19,6 +20,11 @@
 - `gofmt -l .` prints nothing; `go vet ./...`; `go test -race ./...`.
 - GitHub Actions `ci` runs the same on every PR and push to `main`;
   `gitleaks` scans history; `canon-guard` protects `canon/`.
+- Integration tests start their own OpenBao dev server (`internal/baotest`: in
+  memory, this machine only, clean environment, never the person's token file).
+  Run them with `export MOLT_TEST_BAO="$(scripts/get-openbao.sh)"`; without it
+  they are skipped. In CI a skip is a failure (`MOLT_TEST_REQUIRE_BAO=1`).
+  The version and its checksum are pinned in the script and in `baotest.Version`.
 - State-machine changes need a test that walks the full path and checks
   every recorded transition is in the table (see `engine_test.go`).
 

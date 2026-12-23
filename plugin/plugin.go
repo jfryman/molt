@@ -12,9 +12,21 @@ import (
 	"time"
 )
 
-// ErrCASConflict is returned by SecretStore.Write when the stored version is
-// not the one the caller expected (someone else wrote in between).
-var ErrCASConflict = errors.New("check-and-set conflict")
+// Errors a SecretStore reports. Implementations wrap them, so callers use
+// errors.Is. The engine's choice between "roll back" and "stop here and let a
+// resume carry on" depends on them.
+var (
+	// ErrCASConflict: the stored version is not the one the caller expected
+	// (someone else wrote in between). Nothing was written.
+	ErrCASConflict = errors.New("check-and-set conflict")
+	// ErrNotFound: the path, version or field does not exist (or is deleted).
+	ErrNotFound = errors.New("not found")
+	// ErrDenied: the store refused the request. Nothing was written.
+	ErrDenied = errors.New("refused by the store")
+	// ErrUnavailable: no usable answer (network, timeout, sealed, 5xx). A write
+	// may or may not have happened: read before doing anything else.
+	ErrUnavailable = errors.New("no usable answer")
+)
 
 // ErrUnsupported is returned by an operation a plugin does not offer. The
 // engine checks Capabilities first, so seeing it is a bug in the plugin.
@@ -27,6 +39,8 @@ type CopyRef struct {
 	Field string
 }
 
+func (c CopyRef) String() string { return c.Store + ":" + c.Path + "#" + c.Field }
+
 // Secret is a value read from a store, with the store's version number.
 type Secret struct {
 	Value   []byte
@@ -36,20 +50,34 @@ type Secret struct {
 // Metadata is what a store knows about a path without reading its value.
 type Metadata struct {
 	CurrentVersion int
+	OldestVersion  int
 	UpdatedAt      time.Time
+	// MaxVersions is how many versions the path keeps; 0 = the store's default.
+	MaxVersions int
+	// CASRequired is true when the store refuses writes without check-and-set.
+	CASRequired bool
+	// DeleteVersionAfter is non-zero when the store deletes versions by age.
+	DeleteVersionAfter time.Duration
 }
 
 // SecretStore holds credential copies. First implementation: OpenBao/Vault KV v2.
+//
+// A path holds one or more fields and has one version number that grows with
+// every write. Writes are per path, so two fields on one path change together.
+// Fields the caller does not name are always kept as they are.
 type SecretStore interface {
-	// Read returns the current value and version.
+	// Read returns the current value and version of one field.
 	Read(ctx context.Context, ref CopyRef) (Secret, error)
-	// Write stores value only if the current version equals cas (0 = path must
-	// not exist). It returns the new version or ErrCASConflict.
-	Write(ctx context.Context, ref CopyRef, value []byte, cas int) (int, error)
-	// Rollback makes the given earlier version current again (as a new version).
-	Rollback(ctx context.Context, ref CopyRef, version int) error
-	// Metadata returns version and timestamps without reading the value.
-	Metadata(ctx context.Context, ref CopyRef) (Metadata, error)
+	// ReadVersion returns what the field held in an earlier version.
+	ReadVersion(ctx context.Context, ref CopyRef, version int) (Secret, error)
+	// Write sets fields of path to value, only if the current version equals
+	// cas (0 = path must not exist). It returns the new version.
+	Write(ctx context.Context, path string, fields []string, value []byte, cas int) (int, error)
+	// Rollback sets fields of path back to what they held in version, as a new
+	// version and only if the current version equals cas. It returns the new version.
+	Rollback(ctx context.Context, path string, fields []string, version, cas int) (int, error)
+	// Metadata describes the path without reading a value.
+	Metadata(ctx context.Context, path string) (Metadata, error)
 }
 
 // CredentialRef is what a Provider gets to identify a credential. ProviderID is

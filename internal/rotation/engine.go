@@ -58,6 +58,16 @@ type Event struct {
 	SpanID  string `json:"span_id,omitempty"`
 }
 
+// PathRun is one store path this run writes. Copies on the same path are
+// written together: the path has one version number.
+type PathRun struct {
+	Store      string   `json:"store"`
+	Path       string   `json:"path"`
+	Fields     []string `json:"fields"`
+	OldVersion int      `json:"old_version"`           // read in plan
+	NewVersion int      `json:"new_version,omitempty"` // written by this run
+}
+
 // Run is one rotation of one credential. It is JSON-serialisable for the
 // event log; the new value is held only in memory.
 type Run struct {
@@ -66,8 +76,7 @@ type Run struct {
 	StartedAt     time.Time `json:"started_at"`
 	OldFP         string    `json:"old_fp,omitempty"`
 	NewFP         string    `json:"new_fp,omitempty"`
-	OldVersions   []int     `json:"old_versions,omitempty"`
-	NewVersions   []int     `json:"new_versions,omitempty"`
+	Paths         []PathRun `json:"paths,omitempty"`
 	OldProviderID string    `json:"old_provider_id,omitempty"`
 	NewProviderID string    `json:"new_provider_id,omitempty"`
 	KeptAt        time.Time `json:"kept_at,omitempty"`
@@ -230,6 +239,33 @@ func ref(cp registry.Copy) plugin.CopyRef {
 	return plugin.CopyRef{Store: cp.Store, Path: cp.Path, Field: cp.Field}
 }
 
+func (p *PathRun) String() string { return p.Store + ":" + p.Path }
+
+// groupPaths lists the paths a credential's copies live on, in registry order.
+func groupPaths(c *registry.Credential) []PathRun {
+	var out []PathRun
+next:
+	for _, cp := range c.Copies {
+		for i := range out {
+			if out[i].Store == cp.Store && out[i].Path == cp.Path {
+				out[i].Fields = append(out[i].Fields, cp.Field)
+				continue next
+			}
+		}
+		out = append(out, PathRun{Store: cp.Store, Path: cp.Path, Fields: []string{cp.Field}})
+	}
+	return out
+}
+
+func (r *Run) pathOf(cp registry.Copy) *PathRun {
+	for i := range r.Paths {
+		if r.Paths[i].Store == cp.Store && r.Paths[i].Path == cp.Path {
+			return &r.Paths[i]
+		}
+	}
+	return nil
+}
+
 func credRef(id string, c *registry.Credential, providerID string) plugin.CredentialRef {
 	return plugin.CredentialRef{ID: id, ProviderID: providerID, Config: c.Config}
 }
@@ -278,7 +314,7 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		if c.Restricted || !c.Auto {
 			return e.move(r, Hold, "report-only credential (auto: false or restricted)")
 		}
-		r.OldVersions = make([]int, len(c.Copies))
+		r.Paths = groupPaths(c)
 		for i, cp := range c.Copies {
 			s, err := e.Stores[cp.Store].Read(ctx, ref(cp))
 			if err != nil {
@@ -300,7 +336,11 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 			if cur := c.Fingerprint.Current; isRecorded(cur) && f != cur {
 				return e.hold(ctx, r, fmt.Sprintf("drift: copy %d has %s, registry says %s", i, f, cur))
 			}
-			r.OldVersions[i] = s.Version
+			p := r.pathOf(cp)
+			if p.OldVersion != 0 && p.OldVersion != s.Version {
+				return e.hold(ctx, r, fmt.Sprintf("%s changed while it was read", ref(cp)))
+			}
+			p.OldVersion = s.Version
 		}
 		return e.move(r, Mint, "fingerprints agree: "+r.OldFP)
 
@@ -330,22 +370,22 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		if r.NewFP == r.OldFP {
 			return e.fail(ctx, r, "new value has the same fingerprint as the old one")
 		}
-		r.NewVersions = make([]int, len(c.Copies))
-		for i, cp := range c.Copies {
-			v, err := e.Stores[cp.Store].Write(ctx, ref(cp), canon, r.OldVersions[i])
+		for i := range r.Paths {
+			p := &r.Paths[i]
+			v, err := e.Stores[p.Store].Write(ctx, p.Path, p.Fields, canon, p.OldVersion)
 			if err != nil {
 				if i == 0 && errors.Is(err, plugin.ErrCASConflict) {
-					return e.hold(ctx, r, "check-and-set conflict on copy 0: someone else wrote it")
+					return e.hold(ctx, r, fmt.Sprintf("check-and-set conflict on %s: someone else wrote it", p))
 				}
 				if i == 0 {
-					return e.fail(ctx, r, fmt.Sprintf("write copy 0: %v", err))
+					return e.fail(ctx, r, fmt.Sprintf("write %s: %v", p, err))
 				}
 				r.HoldOnRestore = errors.Is(err, plugin.ErrCASConflict)
-				return e.move(r, Rollback, fmt.Sprintf("write copy %d: %v", i, err))
+				return e.move(r, Rollback, fmt.Sprintf("write %s: %v", p, err))
 			}
-			r.NewVersions[i] = v
+			p.NewVersion = v
 		}
-		return e.move(r, Refresh, fmt.Sprintf("wrote %d copies with check-and-set", len(c.Copies)))
+		return e.move(r, Refresh, fmt.Sprintf("wrote %d copies on %d paths with check-and-set", len(c.Copies), len(r.Paths)))
 
 	case Refresh:
 		if err := e.refreshAll(ctx, c); err != nil {
@@ -475,13 +515,14 @@ func (e *Engine) refreshAll(ctx context.Context, c *registry.Credential) error {
 
 func (e *Engine) rollback(ctx context.Context, r *Run, c *registry.Credential, pr *registry.Provider, prov plugin.Provider) error {
 	r.newValue = nil
-	for i, cp := range c.Copies {
-		if i >= len(r.NewVersions) || r.NewVersions[i] == 0 {
+	for i := range r.Paths {
+		p := &r.Paths[i]
+		if p.NewVersion == 0 {
 			continue // never written
 		}
-		if err := e.Stores[cp.Store].Rollback(ctx, ref(cp), r.OldVersions[i]); err != nil {
-			e.notify(ctx, r, plugin.Page, fmt.Sprintf("rollback of copy %d failed: %v", i, err), "restore the previous version by hand")
-			return e.move(r, Broken, fmt.Sprintf("rollback copy %d: %v", i, err))
+		if _, err := e.Stores[p.Store].Rollback(ctx, p.Path, p.Fields, p.OldVersion, p.NewVersion); err != nil {
+			e.notify(ctx, r, plugin.Page, fmt.Sprintf("rollback of %s failed: %v", p, err), "restore the previous version by hand")
+			return e.move(r, Broken, fmt.Sprintf("rollback %s: %v", p, err))
 		}
 	}
 	if err := e.refreshAll(ctx, c); err != nil {
