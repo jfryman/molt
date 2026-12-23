@@ -67,7 +67,8 @@ Behaviour worth knowing:
 |---|---|
 | `Capabilities()` | Mint, Probe, Disable, Delete, LastUsed, TwoLive |
 | `Mint(cred)` | new value + provider id |
-| `Probe(cred, value)` | side-effect free check |
+| `Probe(cred, value)` | side-effect free check; `ErrRejected` only when the provider clearly said no, anything else means "don't know" |
+| `CheckProbe(cred)` | optional: prove that the probe can say no |
 | `Disable` / `Delete(cred, id)` | retire the old credential |
 | `LastUsed(cred, id)` | when the provider last saw it, if known |
 
@@ -79,7 +80,27 @@ for a paste on stdin (`molt rotate <id> --paste`, never argv, no echo).
 | `dnsimple` | human | `/whoami` | yes | human | no token API |
 | `gitlab-pat` | rotate API | `/user` | no | yes | rotate revokes the old token at once |
 | `gitlab-project-token` | rotate API | yes | no | yes | same |
-| `manual` | human | none | yes | human | anything else; flagged "probe: none" in `molt plan` |
+| `manual` | human | optional HTTP probe | yes (`two_live: false` narrows it) | human | works; anything without its own plugin |
+
+### `manual` config (all optional; without `probe_url` there is no probe)
+
+| Key | Meaning |
+|---|---|
+| `probe_url` | asked once per probe; never put the value in it (refused) |
+| `probe_header` | `"Name: text {value}"`; default `Authorization: Bearer {value}` |
+| `probe_basic_user` | HTTP basic auth with this user and the value as the password |
+| `probe_body`, `probe_content_type` | body with `{value}`, escaped for JSON (default) or a form |
+| `probe_method` | default GET, or POST with a body |
+| `probe_ok`, `probe_rejected` | status codes; default `200` and `401,403`. Any other status is "don't know" and is tried three times |
+| `probe_ca_file`, `probe_allow_plaintext` | as for the store |
+
+The probe first sends a made-up value, which must be rejected: a probe that
+accepts anything proves nothing. That is one failed login per probe run, so
+mind providers that lock an account after a few. The answer's body is not read.
+
+An AppRole secret id can be probed with a login:
+`probe_url: https://<store>/v1/auth/approle/login`,
+`probe_body: '{"role_id":"<id>","secret_id":"{value}"}'`, `probe_rejected: "400,403"`.
 
 ## Consumer
 
@@ -91,7 +112,7 @@ for a paste on stdin (`molt rotate <id> --paste`, never argv, no echo).
 | `k8s-rollout-restart` | restart a Deployment/StatefulSet/DaemonSet, wait for rollout |
 | `atlantis` | Terraform consumers: re-render tfvars, or open a keeper MR and drive Atlantis plan/apply |
 | `webhook` | POST; 2xx = refreshed |
-| `none` | reads the store on every run |
+| `none` | reads the store on every run (works; the others are not built yet) |
 
 ## Notifier
 

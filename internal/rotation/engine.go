@@ -24,7 +24,7 @@ type Engine struct {
 	Providers map[string]plugin.Provider    // by provider name
 	Consumers map[string]plugin.Consumer    // by consumer type
 	Notifier  plugin.Notifier               // optional
-	Keyed     fingerprint.Keyed             // needed for hmac fingerprints
+	Keyed     map[string]fingerprint.Keyed  // by store name, for hmac fingerprints
 	Now       func() time.Time
 	// Tracer defaults to the global OpenTelemetry provider (a no-op unless
 	// telemetry.Setup enabled export).
@@ -223,16 +223,8 @@ func (e *Engine) notify(ctx context.Context, r *Run, sev plugin.Severity, msg, n
 }
 
 func (e *Engine) fp(ctx context.Context, c *registry.Credential, canonical []byte) (string, error) {
-	switch c.Fingerprint.Kind {
-	case fingerprint.SHA256:
-		f, err := fingerprint.SHA256Prefix(canonical, c.Fingerprint.Len)
-		return f.Hex, err
-	case fingerprint.HMAC:
-		f, err := fingerprint.HMACPrefix(ctx, e.Keyed, canonical, c.Fingerprint.Len)
-		return f.Hex, err
-	default:
-		return "", fmt.Errorf("fingerprint kind %q cannot be rotated automatically yet", c.Fingerprint.Kind)
-	}
+	f, err := fingerprint.Compute(ctx, c.Fingerprint.Kind, c.Fingerprint.Len, e.Keyed[c.Fingerprint.KeyedBy], canonical)
+	return f.Hex, err
 }
 
 func ref(cp registry.Copy) plugin.CopyRef {

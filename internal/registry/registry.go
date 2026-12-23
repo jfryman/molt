@@ -81,6 +81,8 @@ type FingerprintSpec struct {
 	Len      int              `yaml:"len"`
 	Current  string           `yaml:"current"`
 	Previous string           `yaml:"previous"`
+	// KeyedBy names the store whose transit key computes hmac fingerprints.
+	KeyedBy string `yaml:"keyed_by"`
 }
 
 // Copy is one place the value is stored.
@@ -104,6 +106,9 @@ func (p *Provider) ShapeRegexp() *regexp.Regexp { return p.shape }
 func (p *Provider) Caps() plugin.Capabilities {
 	d, _ := plugin.Lookup(plugin.KindProvider, p.Type)
 	c := d.Caps
+	if d.ProbeKey != "" && p.Config[d.ProbeKey] != "" {
+		c.Probe = true
+	}
 	if p.TwoLive != nil && !*p.TwoLive {
 		c.TwoLive = false
 	}
@@ -239,6 +244,9 @@ func (r *Registry) validateCredential(add func(string, ...any), id string, c *Cr
 		if f.Len == 0 {
 			f.Len = fingerprint.DefaultHMACLen
 		}
+		if err := r.resolveKeyedBy(c); err != nil {
+			add("%s.fingerprint.keyed_by: %v", w, err)
+		}
 	case fingerprint.PubKey:
 	case "":
 		add("%s.fingerprint.kind: required (sha256, hmac or pubkey)", w)
@@ -278,6 +286,29 @@ func (r *Registry) validateCredential(add func(string, ...any), id string, c *Cr
 	for i, cs := range c.Consumers {
 		checkPlugin(add, fmt.Sprintf("%s.consumers[%d]", w, i), plugin.KindConsumer, cs.Type, cs.Config)
 	}
+}
+
+// resolveKeyedBy fills in which store computes hmac fingerprints when only one
+// can. All copies use the same key, or their fingerprints could not be compared.
+func (r *Registry) resolveKeyedBy(c *Credential) error {
+	f := &c.Fingerprint
+	if f.KeyedBy != "" {
+		if s, ok := r.Stores[f.KeyedBy]; !ok || s.Config["hmac_key"] == "" {
+			return fmt.Errorf("%q is not a store with an hmac_key", f.KeyedBy)
+		}
+		return nil
+	}
+	var have []string
+	for _, name := range sortedKeys(r.Stores) {
+		if r.Stores[name].Config["hmac_key"] != "" {
+			have = append(have, name)
+		}
+	}
+	if len(have) != 1 {
+		return fmt.Errorf("name the store that computes the hmac (stores with an hmac_key: %d)", len(have))
+	}
+	f.KeyedBy = have[0]
+	return nil
 }
 
 func checkPlugin(add func(string, ...any), where string, k plugin.Kind, typ string, cfg map[string]string) {

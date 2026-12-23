@@ -1,0 +1,15 @@
+// Package none is the consumer that reads the store on every run, so there is
+// nothing to refresh.
+package none
+
+import (
+	"context"
+
+	"github.com/jfryman/molt/plugin"
+)
+
+// Consumer implements plugin.Consumer.
+type Consumer struct{}
+
+// Refresh does nothing.
+func (Consumer) Refresh(context.Context, plugin.ConsumerRef) error { return nil }

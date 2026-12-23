@@ -12,7 +12,8 @@
   `internal/rotation/states.go`. A new state or edge changes that table, its
   test, and the diagram in [architecture.md](architecture.md) in one commit.
 - Secret values are `[]byte`, never formatted into errors, events, notices or
-  logs. Tests use obviously fake values and assert they don't leak.
+  logs. Arguments are never repeated in an error either (someone may have typed
+  a value there): commands parse flags with `cli.parse`. Tests use obviously fake values and assert they don't leak.
 - Update the lode in the same commit as the change.
 
 ## Testing

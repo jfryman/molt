@@ -168,6 +168,17 @@ func HMACPrefix(ctx context.Context, k Keyed, canonical []byte, n int) (Fingerpr
 	return Fingerprint{Kind: HMAC, Hex: h[:n]}, nil
 }
 
+// Compute fingerprints a canonical value with the given kind.
+func Compute(ctx context.Context, kind Kind, n int, k Keyed, canonical []byte) (Fingerprint, error) {
+	switch kind {
+	case SHA256:
+		return SHA256Prefix(canonical, n)
+	case HMAC:
+		return HMACPrefix(ctx, k, canonical, n)
+	}
+	return Fingerprint{}, fmt.Errorf("molt cannot compute %q fingerprints from a stored value yet", kind)
+}
+
 // SSHPublicKey returns the OpenSSH SHA256 fingerprint of an authorized_keys
 // style line ("ssh-ed25519 AAAA... comment"), as printed by ssh-keygen -lf.
 // Key pairs are fingerprinted by their public half; private keys are never hashed.

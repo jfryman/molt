@@ -11,4 +11,6 @@ All notable changes to molt are documented here. The format follows
 - `molt fingerprint --stdin`: canonical form + sha256 prefix, registry shape and lookup.
 - `molt plan`: offline dry run over a registry.
 - `openbao-kv2` store: OpenBao or Vault KV v2 with check-and-set, per-field rollback, transit HMAC, JWT, AppRole or token login.
+- `molt drift` and `molt verify`, with `molt_rotation_*` metrics in the Prometheus text format.
+- `manual` provider with an optional HTTP probe; `none` consumer.
 - Rotation state machine (pure logic, tested with fakes); plugin interfaces and catalog.

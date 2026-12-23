@@ -118,7 +118,7 @@ func TestPlanBadRegistry(t *testing.T) {
 }
 
 func TestNotYet(t *testing.T) {
-	for _, c := range []string{"rotate", "drift", "verify", "serve"} {
+	for _, c := range []string{"rotate", "serve"} {
 		if code, _, _ := run(t, "", c); code != ExitNotYet {
 			t.Errorf("%s: exit %d", c, code)
 		}
