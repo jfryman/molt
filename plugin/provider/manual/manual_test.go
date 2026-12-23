@@ -103,6 +103,22 @@ func TestCheckProbe(t *testing.T) {
 	}
 }
 
+// A valid value of another account is not this credential.
+func TestProbeExpect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who := map[string]string{"Bearer " + good: "deploy-bot", "Bearer " + bad: "someone-else"}[r.Header.Get("Authorization")]
+		_, _ = io.WriteString(w, `{"name":"`+who+`","you_sent":"`+r.Header.Get("Authorization")+`"}`)
+	}))
+	defer srv.Close()
+	cfg := map[string]string{"probe_url": srv.URL, "probe_expect": `"name":"deploy-bot"`}
+	if err := probe(t, cfg, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(t, cfg, bad); !errors.Is(err, plugin.ErrRejected) || !strings.Contains(err.Error(), "another account") || strings.Contains(err.Error(), "BADBAD") {
+		t.Fatalf("another account's value: %v", err)
+	}
+}
+
 func TestConfigErrors(t *testing.T) {
 	const u = "https://api.example.test/me"
 	for name, c := range map[string]struct {
