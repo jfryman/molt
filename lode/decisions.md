@@ -78,6 +78,28 @@ the token, no request body or unknown server message ends up in an error, and
 "refused" is separate from "no answer". *Push back if* molt needs response
 wrapping, or many more endpoints.
 
+## D16. Test the new value before writing it (2026-12-23)
+The design probed only after the write. A bad value then reached consumers for
+as long as a rollback takes. The new `test` state probes first, so a value that
+never worked is never written. The probe after the switch stays: it reads the
+value back from the store.
+
+## D17. The new value is staged in the secret store (2026-12-23)
+Refines answer 2 below. Keeping it only in memory loses it with the process,
+and a rotate API has already killed the old one by then. It is one more copy of
+a secret, for minutes, in a path only molt can read, destroyed with all its
+versions afterwards. The state store must be trusted at least as much as the
+stores of the copies, which one molt per trust domain (D10) gives.
+
+## D18. "Don't know" never decides (2026-12-23)
+A timeout is not a rejection. Rolling back on one would undo good rotations
+during a network fault, and going on would hide a bad one. The run stops where
+it is and is picked up again.
+
+## D19. The old credential must be seen dead (2026-12-23)
+`done` means that the provider rejects the old value, where a probe exists.
+For a console-only provider molt waits after the approval until that is so.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

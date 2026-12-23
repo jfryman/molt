@@ -63,7 +63,7 @@ func TestTraceHappyPath(t *testing.T) {
 	r.Approve()
 	h.advance(r)
 	spans := h.spans.GetSpans()
-	want := []string{"molt.due", "molt.plan", "molt.mint", "molt.write",
+	want := []string{"molt.due", "molt.plan", "molt.mint", "molt.test", "molt.write",
 		"molt.consumer.refresh", "molt.refresh", "molt.verify", "molt.probe", "molt.keep",
 		"molt.disable_old", "molt.watch", "molt.await_approval", "molt.delete_old", "molt.rotation"}
 	if got := spanNames(spans); strings.Join(got, " ") != strings.Join(want, " ") {
@@ -80,12 +80,12 @@ func TestTraceHappyPath(t *testing.T) {
 
 func TestTraceRollback(t *testing.T) {
 	h := newHarness(t, "console", true, false)
-	h.prov.bad[newVal] = true
+	h.prov.onProbe = func() { h.prov.badAfter(newVal) }
 	r := h.run()
 	r.Paste([]byte(newVal))
 	h.advance(r)
 	spans := h.spans.GetSpans()
-	want := []string{"molt.due", "molt.plan", "molt.mint", "molt.await_human", "molt.write",
+	want := []string{"molt.due", "molt.plan", "molt.mint", "molt.await_human", "molt.test", "molt.write",
 		"molt.consumer.refresh", "molt.refresh", "molt.verify", "molt.probe",
 		"molt.consumer.refresh", "molt.rollback", "molt.rotation"}
 	if got := spanNames(spans); strings.Join(got, " ") != strings.Join(want, " ") {
@@ -120,7 +120,7 @@ func TestTraceBrokenIsError(t *testing.T) {
 
 func TestTraceNoValues(t *testing.T) {
 	h := newHarness(t, "console", true, false)
-	h.prov.bad[newVal] = true
+	h.prov.onProbe = func() { h.prov.badAfter(newVal) }
 	r := h.run()
 	r.Paste([]byte(newVal))
 	h.advance(r)

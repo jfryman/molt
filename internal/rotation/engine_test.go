@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -89,21 +88,40 @@ type fakeProvider struct {
 	disabled  []string
 	deleted   []string
 	probed    []string
-	onProbe   func() // runs before the first probe answers
+	onProbe   func() // runs once, at the first probe
+	onMint    func()
+	down      bool
+	badNext   string // rejected from the second probe on
 }
+
+func (p *fakeProvider) badAfter(v string) { p.badNext = v }
 
 func (p *fakeProvider) Capabilities() plugin.Capabilities { return plugin.Capabilities{} }
 func (p *fakeProvider) Mint(context.Context, plugin.CredentialRef) (plugin.Minted, error) {
+	if p.onMint != nil {
+		p.onMint()
+	}
 	return plugin.Minted{Value: []byte(p.mintValue), ProviderID: "id-new"}, nil
 }
 func (p *fakeProvider) Probe(_ context.Context, _ plugin.CredentialRef, v []byte) error {
+	if p.down {
+		return plugin.ErrUnavailable
+	}
+	if p.badNext != "" {
+		p.bad[p.badNext] = true
+	}
 	if f := p.onProbe; f != nil {
 		p.onProbe = nil
 		f()
 	}
 	p.probed = append(p.probed, string(v))
 	if p.bad[string(v)] {
-		return errors.New("401 unauthorized")
+		return plugin.ErrRejected
+	}
+	for _, id := range p.deleted {
+		if id == "id-old" && string(v) == oldVal {
+			return plugin.ErrRejected
+		}
 	}
 	return nil
 }
@@ -119,9 +137,18 @@ func (p *fakeProvider) LastUsed(context.Context, plugin.CredentialRef, string) (
 	return p.lastUsed, !p.lastUsed.IsZero(), nil
 }
 
-type fakeConsumer struct{ n int }
+type fakeConsumer struct {
+	n         int
+	onRefresh func()
+}
 
-func (c *fakeConsumer) Refresh(context.Context, plugin.ConsumerRef) error { c.n++; return nil }
+func (c *fakeConsumer) Refresh(context.Context, plugin.ConsumerRef) error {
+	c.n++
+	if c.onRefresh != nil {
+		c.onRefresh()
+	}
+	return nil
+}
 
 type fakeNotifier struct{ got []plugin.Notice }
 
@@ -296,7 +323,7 @@ func TestHappyPathWatchApproveDelete(t *testing.T) {
 	if r.State != Done || len(h.prov.deleted) != 1 || h.prov.deleted[0] != "id-old" {
 		t.Fatalf("want done with id-old deleted, got %s %v", r.State, h.prov.deleted)
 	}
-	want := "plan>mint>write>refresh>verify>probe>keep>disable_old>watch>await_approval>delete_old>done"
+	want := "plan>mint>test>write>refresh>verify>probe>keep>disable_old>watch>await_approval>delete_old>done"
 	if got := path(r); got != want {
 		t.Fatalf("path\n got %s\nwant %s", got, want)
 	}
@@ -311,6 +338,11 @@ func TestAutoDeleteOptIn(t *testing.T) {
 	h.advance(r)
 	h.now = h.now.Add(31 * 24 * time.Hour)
 	h.advance(r)
+	if r.State != DeleteOld || !h.note.has(plugin.Action) {
+		t.Fatalf("the old credential still works, want to wait in delete_old, got %s", r.State)
+	}
+	h.prov.bad[oldVal] = true // a person removes it at the provider
+	h.advance(r)
 	if r.State != Done || strings.Contains(path(r), "await_approval") {
 		t.Fatalf("want done without approval, got %s (%s)", r.State, path(r))
 	}
@@ -320,9 +352,11 @@ func TestAutoDeleteOptIn(t *testing.T) {
 	}
 }
 
+// The new value works when it is tested first, and stops working once it is
+// in use: molt goes back.
 func TestProbeFailRollsBack(t *testing.T) {
 	h := newHarness(t, "console", true, false) // dnsimple: two_live, human step
-	h.prov.bad[newVal] = true
+	h.prov.onProbe = func() { h.prov.badAfter(newVal) }
 	r := h.run()
 	if r.State != AwaitHuman || !h.note.has(plugin.Action) {
 		t.Fatalf("want await_human with an action notice, got %s", r.State)
@@ -347,9 +381,80 @@ func TestProbeFailRollsBack(t *testing.T) {
 	h.noValueLeaks(r)
 }
 
+// A value that never worked is caught before anything is written.
+func TestBadNewValueIsNeverWritten(t *testing.T) {
+	h := newHarness(t, "console", true, false)
+	h.prov.bad[newVal] = true
+	r := h.run()
+	r.Paste([]byte(newVal))
+	h.advance(r)
+	if r.State != Failed || !strings.Contains(r.Reason, "does not work") {
+		t.Fatalf("want failed, got %s (%s)", r.State, path(r))
+	}
+	if len(h.store.hist["app/a"]) != 1 || len(h.store.hist["app/b"]) != 1 {
+		t.Fatal("wrote a value the provider rejects")
+	}
+	h.noValueLeaks(r)
+}
+
+// "Don't know" is not "no": the run stays where it is and can go on later.
+func TestNoAnswerFromTheProviderDecidesNothing(t *testing.T) {
+	h := newHarness(t, "console", true, false)
+	r := h.run()
+	h.prov.down = true
+	r.Paste([]byte(newVal))
+	if err := h.eng.Advance(context.Background(), r); err == nil || r.State != Test {
+		t.Fatalf("want an error in test, got %v in %s", err, r.State)
+	}
+	h.prov.down = false
+	h.advance(r)
+	if r.State != Watch {
+		t.Fatalf("want watch, got %s", r.State)
+	}
+}
+
+func TestPersonGoesBackDuringWatch(t *testing.T) {
+	h := newHarness(t, "console", true, false)
+	r := h.run()
+	if r.AskRollback() == nil {
+		t.Fatal("rollback accepted before anything was written")
+	}
+	r.Paste([]byte(newVal))
+	h.advance(r)
+	if err := r.AskRollback(); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(r)
+	if r.State != RolledBack || h.store.current("app/b") != oldVal {
+		t.Fatalf("want rolled_back, got %s (%s)", r.State, path(r))
+	}
+}
+
+// Someone puts the old value back while molt watches: the old credential must stay.
+func TestOldValueBackInUseBlocksDelete(t *testing.T) {
+	h := newHarness(t, "api", true, false)
+	r := h.run()
+	h.now = h.now.Add(8 * 24 * time.Hour)
+	h.advance(r)
+	h.store.put("app/b", oldVal)
+	r.Approve()
+	h.advance(r)
+	if r.State != Hold || len(h.prov.deleted) != 0 {
+		t.Fatalf("want hold and no delete, got %s", r.State)
+	}
+}
+
+func TestNoConsumersHolds(t *testing.T) {
+	h := newHarness(t, "api", true, false)
+	h.eng.Registry.Credentials["tok"].Consumers = nil
+	if r := h.run(); r.State != Hold || !strings.Contains(r.Reason, "no consumers") {
+		t.Fatalf("got %s %q", r.State, r.Reason)
+	}
+}
+
 func TestRollbackOldAlsoFailsPages(t *testing.T) {
 	h := newHarness(t, "console", true, false)
-	h.prov.bad[newVal], h.prov.bad[oldVal] = true, true
+	h.prov.onProbe = func() { h.prov.badAfter(newVal); h.prov.bad[oldVal] = true }
 	r := h.run()
 	r.Paste([]byte(newVal))
 	h.advance(r)
@@ -387,29 +492,55 @@ func TestPasteRejectedSmartQuote(t *testing.T) {
 	r := h.run()
 	r.Paste([]byte(newVal + "’"))
 	h.advance(r)
-	if r.State != Failed || !strings.Contains(r.Reason, "non-ASCII") {
-		t.Fatalf("want failed on smart quote, got %s %q", r.State, r.Reason)
+	if r.State != AwaitHuman || !strings.Contains(r.PasteRejected(), "non-ASCII") {
+		t.Fatalf("want to wait for a better paste, got %s %q", r.State, r.PasteRejected())
 	}
 	if len(h.store.hist["app/a"]) != 1 || len(h.store.hist["app/b"]) != 1 {
 		t.Fatal("wrote a rejected value")
 	}
+	r.Paste([]byte(oldVal))
+	h.advance(r)
+	if r.State != AwaitHuman || !strings.Contains(r.PasteRejected(), "same as the old") {
+		t.Fatalf("took the old value as the new one: %s %q", r.State, r.PasteRejected())
+	}
+	r.Paste([]byte(newVal))
+	h.advance(r)
+	if r.State != Watch || r.PasteRejected() != "" {
+		t.Fatalf("want watch after a good paste, got %s", r.State)
+	}
 }
 
 func TestCASConflictFirstCopyHolds(t *testing.T) {
-	h := newHarness(t, "api", true, false)
-	h.store.casFail["app/a"] = true
+	h := newHarness(t, "console", true, false)
 	r := h.run()
-	if r.State != Hold {
-		t.Fatalf("want hold, got %s", r.State)
+	const theirs = "demo_t_THEIRSTHEIRSTHEIRSTHEIRS"
+	h.store.put("app/a", theirs) // between plan and write
+	r.Paste([]byte(newVal))
+	h.advance(r)
+	if r.State != Hold || h.store.current("app/a") != theirs || h.store.current("app/b") != oldVal {
+		t.Fatalf("want hold with their write kept, got %s", r.State)
 	}
 }
 
 func TestCASConflictSecondCopyRestoresAndHolds(t *testing.T) {
-	h := newHarness(t, "api", true, false)
-	h.store.casFail["app/b"] = true
+	h := newHarness(t, "console", true, false)
 	r := h.run()
-	if r.State != Hold || h.store.current("app/a") != oldVal+"\n" {
-		t.Fatalf("want hold with copy 0 restored, got %s / %q", r.State, h.store.current("app/a"))
+	const theirs = "demo_t_THEIRSTHEIRSTHEIRSTHEIRS"
+	h.store.put("app/b", theirs)
+	r.Paste([]byte(newVal))
+	h.advance(r)
+	if r.State != Hold || h.store.current("app/a") != oldVal+"\n" || h.store.current("app/b") != theirs {
+		t.Fatalf("want hold, copy 0 restored, their write kept, got %s (%s)", r.State, path(r))
+	}
+	h.noValueLeaks(r)
+}
+
+// Not two_live: the old value died when the new one was minted, so a conflict is an outage.
+func TestConflictWithoutTwoLiveIsBroken(t *testing.T) {
+	h := newHarness(t, "api", true, false)
+	h.prov.onMint = func() { h.store.put("app/a", "demo_t_THEIRSTHEIRSTHEIRSTHEIRS") }
+	if r := h.run(); r.State != Broken || !h.note.has(plugin.Page) {
+		t.Fatalf("want broken + page, got %s (%s)", r.State, path(r))
 	}
 }
 
@@ -436,16 +567,16 @@ func TestReportOnlyHolds(t *testing.T) {
 func TestRollbackNeverOverwritesSomeoneElse(t *testing.T) {
 	const theirs = "demo_t_THEIRSTHEIRSTHEIRSTHEIRS"
 	h := newHarness(t, "console", true, false)
-	h.prov.bad[newVal] = true
-	h.prov.onProbe = func() { h.store.put("app/a", theirs) }
+	h.prov.onProbe = func() { h.prov.badAfter(newVal) }
+	h.cons.onRefresh = func() { h.cons.onRefresh = nil; h.store.put("app/b", theirs) }
 	r := h.run()
 	r.Paste([]byte(newVal))
 	h.advance(r)
-	if h.store.current("app/a") != theirs {
-		t.Fatal("rollback overwrote someone else's write")
+	if h.store.current("app/b") != theirs || h.store.current("app/a") != oldVal+"\n" {
+		t.Fatal("rollback overwrote someone else's write, or did not restore ours")
 	}
-	if r.State != Broken || !h.note.has(plugin.Page) {
-		t.Fatalf("want broken + page, got %s (%s)", r.State, path(r))
+	if r.State != Hold || !strings.Contains(r.Reason, "someone else wrote primary:app/b") {
+		t.Fatalf("want hold naming the path, got %s %q", r.State, r.Reason)
 	}
 }
 
