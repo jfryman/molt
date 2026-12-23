@@ -20,7 +20,7 @@
 | 10 | Release workflow: static binaries, multi-arch GHCR image with SBOM/provenance, signed tags | v0.1.0 |
 | 11 | Leak-scanner export: provider `shape` -> gitleaks rules | `molt gitleaks-rules` output passes gitleaks |
 
-| 12 | Write fingerprints back by PR/MR (maintainer's answer 1); today molt prints the lines | a rotation leaves an open PR |
+| 12 (done, by command) | `molt record`: fingerprints back by PR/MR (maintainer's answer 1). `molt serve` should call it by itself | a rotation leaves an open PR |
 
 Also open: before a run writes anything, let each consumer say whether it can
 reach its reader (today a missing right shows up at `refresh`, and molt goes

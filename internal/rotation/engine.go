@@ -111,6 +111,7 @@ type Run struct {
 	NewFP         string            `json:"new_fp,omitempty"`
 	Paths         []PathRun         `json:"paths,omitempty"`
 	OldProviderID string            `json:"old_provider_id,omitempty"`
+	PrevRotated   time.Time         `json:"prev_rotated,omitzero"` // the registry said this when the run began
 	NewProviderID string            `json:"new_provider_id,omitempty"`
 	WroteFrom     time.Time         `json:"wrote_from,omitzero"`  // right before the first write
 	WrittenAt     time.Time         `json:"written_at,omitzero"`  // every copy has the new value
@@ -200,6 +201,9 @@ func (e *Engine) Start(ctx context.Context, id string) (*Run, error) {
 	}
 	r := &Run{ID: hex.EncodeToString(rid), CredentialID: id, State: Due, StartedAt: e.now(),
 		OldProviderID: c.ProviderID, Pins: pinsOf(e.Registry, c)}
+	if c.LastRotated != nil {
+		r.PrevRotated = *c.LastRotated
+	}
 	r.rootCtx, r.root = e.tracer().Start(ctx, SpanRotation, trace.WithAttributes(
 		attribute.String("molt.credential", id),
 		attribute.String("molt.provider", c.Provider),
