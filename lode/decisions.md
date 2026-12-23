@@ -135,6 +135,12 @@ need its own provider type, `two_live: false`.
 D6 is about old credentials. A new one from a run that was rolled back or called
 off is molt's own, no copy has it, and no registry lists it. It goes at once.
 
+## D26. A restart is recorded where the reader is (2026-12-23)
+molt's own state cannot say whether a restart happened in the moment it was
+killed. The pod template and systemd can, so molt asks them. For a service that
+means one clock: molt must run on that machine. *Push back if* you need
+services on other machines; that would be an agent or SSH, and a bigger right.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

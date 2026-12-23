@@ -73,7 +73,7 @@ credentials:
       - {store: cluster, path: atlantis/dns, field: dns_token}
     consumers:
       - type: external-secrets
-        config: {namespace: cert-manager, name: dns-webhook-token}
+        config: {namespace: cert-manager, name: dns-webhook-token, key: token}
       - type: none                  # the ACME renewer reads the store on every run
       - type: atlantis
         config: {repo: infra/terraform, mode: tfvars, namespace: atlantis, name: atlantis-credentials}
@@ -91,7 +91,7 @@ credentials:
       - {store: cluster, path: renovate/gitlab, field: token}
     consumers:
       - type: external-secrets
-        config: {namespace: renovate, name: renovate-env}
+        config: {namespace: renovate, name: renovate-env, key: RENOVATE_TOKEN}
 
   deploy-bot-token:
     provider: gitlab-projects
@@ -106,7 +106,7 @@ credentials:
       - {store: core, path: deploy-bot/gitlab, field: token}
     consumers:
       - type: external-secrets
-        config: {namespace: deploy-bot, name: deploy-bot-gitlab}
+        config: {namespace: deploy-bot, name: deploy-bot-gitlab, key: token}
       - type: k8s-rollout-restart
         config: {namespace: deploy-bot, kind: Deployment, name: deploy-bot}
 
@@ -120,7 +120,7 @@ credentials:
       - {store: cluster, path: observability/backup-exporter, field: application_key}
     consumers:
       - type: external-secrets
-        config: {namespace: monitoring, name: backup-exporter}
+        config: {namespace: monitoring, name: backup-exporter, key: application_key}
 
   break-glass-admin:
     provider: storage-console

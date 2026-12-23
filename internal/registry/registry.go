@@ -106,6 +106,16 @@ type Consumer struct {
 	Config map[string]string `yaml:"config"`
 }
 
+// Key names the reader: the type and the config keys the type requires.
+func (c *Consumer) Key() string {
+	d, _ := plugin.Lookup(plugin.KindConsumer, c.Type)
+	key := c.Type
+	for _, k := range d.Required {
+		key += "|" + c.Config[k]
+	}
+	return key
+}
+
 // ShapeRegexp returns the compiled, anchored shape (nil if none).
 func (p *Provider) ShapeRegexp() *regexp.Regexp { return p.shape }
 
@@ -314,8 +324,14 @@ func (r *Registry) validateCredential(add func(string, ...any), id string, c *Cr
 			add("%s.copies[%d]: inside state.path, which is molt's own", w, i)
 		}
 	}
+	readers := map[string]bool{}
 	for i, cs := range c.Consumers {
 		checkPlugin(add, fmt.Sprintf("%s.consumers[%d]", w, i), plugin.KindConsumer, cs.Type, cs.Config)
+		if k := cs.Key(); len(cs.Config) > 0 && readers[k] {
+			add("%s.consumers[%d]: the same reader twice, so it would be restarted twice", w, i)
+		} else {
+			readers[k] = true
+		}
 	}
 }
 

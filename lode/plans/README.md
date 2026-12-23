@@ -12,7 +12,7 @@
 | 2 (done) | `molt drift` + `molt verify` (read-only) with `molt_rotation_*` metrics | drift on a dev server is detected and named per copy |
 | 3 (done) | Run persistence + event log (JSON lines, trace ids) | a run survives a restart mid-watch |
 | 4 (done) | `molt rotate <id> [--paste]` | the `manual` provider rotates end to end on a dev server |
-| 5 (GitLab done, consumers next) | (use create + revoke instead of the rotate API where possible: it is two_live and closes the gap in architecture.md "Runs survive a restart") `gitlab-pat` / `gitlab-project-token` providers + `external-secrets` and `k8s-rollout-restart` consumers | rotated against a GitLab test instance |
+| 5 (done) | `gitlab-pat` / `gitlab-project-token` providers (create + revoke, D24); `external-secrets`, `k8s-rollout-restart`, `systemd-restart` consumers | provider tests against a real GitLab; consumers on kind in CI |
 | 6 | `molt serve`: scheduler, `/metrics` (with exemplars), `/healthz`, approve/paste endpoints | runs in kind with the example alerts |
 | 7 | `molt policy`: store policies generated from the registry | output reviewed against D10 |
 | 8 | Notifiers: Slack, Alertmanager, webhook | each sends a fixture notice to a fake server |
@@ -22,8 +22,9 @@
 
 | 12 | Write fingerprints back by PR/MR (maintainer's answer 1); today molt prints the lines | a rotation leaves an open PR |
 
-Before the first real rotation: a consumer that needs a reload needs item 5 (or
-a `webhook` consumer) first. An AppRole secret id is a special case: molt can
+Also open: before a run writes anything, let each consumer say whether it can
+reach its reader (today a missing right shows up at `refresh`, and molt goes
+back). An AppRole secret id is a special case: molt can
 store and probe it, but creating and destroying it is a store API call that a
 provider plugin should make (`openbao-approle`: create, test by login, destroy
 by accessor; two_live).

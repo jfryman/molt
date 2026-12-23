@@ -15,4 +15,4 @@ const Type = "none"
 type Consumer struct{}
 
 // Refresh does nothing.
-func (Consumer) Refresh(context.Context, plugin.ConsumerRef) error { return nil }
+func (Consumer) Refresh(context.Context, plugin.ConsumerRef) (string, error) { return "", nil }

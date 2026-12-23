@@ -146,7 +146,8 @@ func (l *lab) command(stdin, killAt string, args ...string) (*exec.Cmd, *bytes.B
 	}
 	cmd := exec.Command(self, args...)
 	cmd.Env = []string{"MOLT_TEST_BE_MOLT=1", "MOLT_TEST_KILL_AT=" + killAt, "MOLT_TEST_LOCK_TTL=" + l.ttl.String(), "ISSUER=" + l.issuer(),
-		"OTEL_EXPORTER_OTLP_ENDPOINT=" + l.otel.URL, "HOME=" + l.t.TempDir()}
+		"OTEL_EXPORTER_OTLP_ENDPOINT=" + l.otel.URL, "HOME=" + l.t.TempDir(),
+		"PATH=" + os.Getenv("PATH"), "XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "DBUS_SESSION_BUS_ADDRESS=" + os.Getenv("DBUS_SESSION_BUS_ADDRESS")}
 	cmd.Stdin = strings.NewReader(stdin)
 	out := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out

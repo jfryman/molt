@@ -39,4 +39,4 @@ credentials:
       - {store: vault, path: ci/bot, field: token}
     consumers:
       - type: external-secrets
-        config: {namespace: ci, name: bot-token}
+        config: {namespace: ci, name: bot-token, key: token}

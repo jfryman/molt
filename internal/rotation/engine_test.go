@@ -142,12 +142,12 @@ type fakeConsumer struct {
 	onRefresh func()
 }
 
-func (c *fakeConsumer) Refresh(context.Context, plugin.ConsumerRef) error {
+func (c *fakeConsumer) Refresh(_ context.Context, _ plugin.ConsumerRef) (string, error) {
 	c.n++
 	if c.onRefresh != nil {
 		c.onRefresh()
 	}
-	return nil
+	return "", nil
 }
 
 type fakeNotifier struct{ got []plugin.Notice }

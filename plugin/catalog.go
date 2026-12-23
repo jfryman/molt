@@ -43,8 +43,9 @@ var builtin = []Descriptor{
 	{Kind: KindProvider, Type: "manual", Summary: "anything else: a person mints, disables and deletes; molt writes, refreshes and tracks",
 		Caps: Capabilities{TwoLive: true}, ProbeKey: "probe_url", Implemented: true},
 
-	{Kind: KindConsumer, Type: "external-secrets", Summary: "External Secrets Operator force-sync, waits for the Secret to change", Required: []string{"namespace", "name"}},
-	{Kind: KindConsumer, Type: "k8s-rollout-restart", Summary: "kubectl rollout restart of a Deployment/StatefulSet/DaemonSet", Required: []string{"namespace", "kind", "name"}},
+	{Kind: KindConsumer, Type: "external-secrets", Summary: "External Secrets Operator: ask for a sync, wait until the Secret has the value", Required: []string{"namespace", "name", "key"}, Implemented: true},
+	{Kind: KindConsumer, Type: "k8s-rollout-restart", Summary: "restart a Deployment/StatefulSet/DaemonSet and wait until it is ready", Required: []string{"namespace", "kind", "name"}, Implemented: true},
+	{Kind: KindConsumer, Type: "systemd-restart", Summary: "restart a systemd service on this machine and see it stay up", Required: []string{"unit"}, Implemented: true},
 	{Kind: KindConsumer, Type: "atlantis", Summary: "Atlantis/Terraform: re-render tfvars or drive a keeper MR through Atlantis", Required: []string{"repo"}},
 	{Kind: KindConsumer, Type: "webhook", Summary: "POST to a URL; 2xx = refreshed", Required: []string{"url"}},
 	{Kind: KindConsumer, Type: "none", Summary: "reads the store on every run; nothing to do", Implemented: true},

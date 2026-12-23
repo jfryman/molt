@@ -32,6 +32,27 @@ jobs:
       - name: go test
         env:
           MOLT_TEST_REQUIRE_BAO: "1" # a skipped integration test is a failure here
-        run: go test -race -count=1 ./...
+          MOLT_TEST_REQUIRE_SYSTEMD: "1"
+        run: |
+          sudo loginctl enable-linger "$USER"   # a systemd for this user
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
+          go test -race -count=1 -timeout 15m ./...
       - name: build
         run: CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/molt
+
+  cluster:
+    name: consumers on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: External Secrets and a Deployment on a kind cluster
+        run: |
+          export MOLT_TEST_BAO="$(scripts/get-openbao.sh)" MOLT_TEST_REQUIRE_BAO=1
+          scripts/kind-test.sh

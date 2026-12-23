@@ -66,13 +66,13 @@ type reader struct {
 	prov *issuer
 }
 
-func (c *reader) Refresh(context.Context, plugin.ConsumerRef) error {
+func (c *reader) Refresh(context.Context, plugin.ConsumerRef) (string, error) {
 	f, _ := c.srv.GetKV(c.path)
 	c.has, _ = f["token"].(string)
 	if c.prov.dieInUse && c.has == newVal {
 		c.prov.live[newVal] = false
 	}
-	return nil
+	return "", nil
 }
 
 type killed struct{ point string }
