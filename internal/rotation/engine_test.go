@@ -191,6 +191,7 @@ credentials:
     cadence: 90d
     auto: true
     provider_id: id-old
+    config: {user_id: "7", name: bot, scopes: api}
     fingerprint: {kind: sha256, current: %s}
     copies:
       - {store: primary, path: app/a, field: token}
@@ -346,8 +347,8 @@ func TestAutoDeleteOptIn(t *testing.T) {
 	if r.State != Done || strings.Contains(path(r), "await_approval") {
 		t.Fatalf("want done without approval, got %s (%s)", r.State, path(r))
 	}
-	// gitlab-pat cannot keep two credentials live, so the registry refuses auto_delete there.
-	if _, err := registry.Parse([]byte(fmt.Sprintf(regTmpl, true, "null", "api", fp12(oldVal)))); err == nil {
+	// Without a way back, deleting always takes a person.
+	if _, err := registry.Parse([]byte(fmt.Sprintf(regTmpl, true, "false", "api", fp12(oldVal)))); err == nil {
 		t.Fatal("auto_delete accepted on a provider that is not two_live")
 	}
 }
@@ -534,7 +535,7 @@ func TestCASConflictSecondCopyRestoresAndHolds(t *testing.T) {
 
 // Not two_live: the old value died when the new one was minted, so a conflict is an outage.
 func TestConflictWithoutTwoLiveIsBroken(t *testing.T) {
-	h := newHarness(t, "api", true, false)
+	h := newHarness(t, "api", false, false)
 	h.prov.onMint = func() { h.store.put("app/a", "demo_t_THEIRSTHEIRSTHEIRSTHEIRS") }
 	if r := h.run(); r.State != Broken || !h.note.has(plugin.Page) {
 		t.Fatalf("want broken + page, got %s (%s)", r.State, path(r))

@@ -124,6 +124,17 @@ there: the version check does that work, because a run never ends with a path at
 the version that a sleeping process expects. For calls to a provider or a
 reader nothing can check it, so those have to be harmless when repeated.
 
+## D24. GitLab: create and revoke, never rotate (2026-12-23)
+Rotate kills the old token at once, and a retry after a lost answer kills the
+new one as well (measured, see [plugins.md](plugins.md)). The price is an issuer
+token with more rights than the token it makes. *Push back if* that is worse
+for you than a rotation with no way back; the scope `self_rotate` would then
+need its own provider type, `two_live: false`.
+
+## D25. molt deletes what it made and nobody uses (2026-12-23)
+D6 is about old credentials. A new one from a run that was rolled back or called
+off is molt's own, no copy has it, and no registry lists it. It goes at once.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

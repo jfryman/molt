@@ -21,6 +21,8 @@ type Descriptor struct {
 	Summary  string
 	Caps     Capabilities // providers only
 	Required []string
+	// CredRequired lists config keys that each credential of the provider must set.
+	CredRequired []string
 	// ProbeKey is a config key that turns the probe on (Caps.Probe is false without it).
 	ProbeKey string
 	// Implemented is false while only the descriptor exists (skeleton).
@@ -32,10 +34,12 @@ var builtin = []Descriptor{
 
 	{Kind: KindProvider, Type: "dnsimple", Summary: "DNSimple account token: minted in the console (human step), probed via /whoami",
 		Caps: Capabilities{Probe: true, TwoLive: true}},
-	{Kind: KindProvider, Type: "gitlab-pat", Summary: "GitLab personal access token via the rotate API (revokes the old token)",
-		Caps: Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true}, Required: []string{"url"}},
-	{Kind: KindProvider, Type: "gitlab-project-token", Summary: "GitLab project access token via the rotate API",
-		Caps: Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true}, Required: []string{"url", "project"}},
+	{Kind: KindProvider, Type: "gitlab-pat", Summary: "GitLab personal access token: create a new one, revoke the old one later (needs an administrator's token)",
+		Caps:     Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true, TwoLive: true},
+		Required: []string{"url"}, CredRequired: []string{"user_id", "name", "scopes"}, Implemented: true},
+	{Kind: KindProvider, Type: "gitlab-project-token", Summary: "GitLab project access token: create a new one, revoke the old one later (needs a maintainer's token)",
+		Caps:     Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true, TwoLive: true},
+		Required: []string{"url"}, CredRequired: []string{"project", "name", "scopes", "access_level"}, Implemented: true},
 	{Kind: KindProvider, Type: "manual", Summary: "anything else: a person mints, disables and deletes; molt writes, refreshes and tracks",
 		Caps: Capabilities{TwoLive: true}, ProbeKey: "probe_url", Implemented: true},
 

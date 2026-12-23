@@ -236,6 +236,18 @@ func (r *Registry) validateCredential(add func(string, ...any), id string, c *Cr
 	if c.Owner == "" {
 		add("%s.owner: required", w)
 	}
+	if pr := r.Providers[c.Provider]; pr != nil {
+		d, _ := plugin.Lookup(plugin.KindProvider, pr.Type)
+		for _, k := range d.CredRequired {
+			if c.Config[k] == "" {
+				add("%s.config.%s: required by %s", w, k, pr.Type)
+			}
+		}
+		if days, err := strconv.Atoi(pr.Config["lifetime_days"]); err == nil && c.Cadence > 0 &&
+			time.Duration(days)*24*time.Hour <= time.Duration(c.Cadence)+time.Duration(pr.WatchWindow) {
+			add("%s.cadence: a new credential lives %d days (lifetime_days), so it would end before the next rotation is through", w, days)
+		}
+	}
 	if c.Cadence <= 0 {
 		add("%s.cadence: required (for example 90d)", w)
 	}

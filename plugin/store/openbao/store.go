@@ -4,7 +4,6 @@
 package openbao
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,12 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jfryman/molt/internal/httpclient"
 	"github.com/jfryman/molt/plugin"
 )
 
@@ -57,14 +56,14 @@ func New(cfg map[string]string) (*Store, error) {
 		sort.Strings(unknown)
 		return nil, fmt.Errorf("%s: unknown config: %s", Type, strings.Join(unknown, ", "))
 	}
-	base, err := checkAddress(cfg["address"], cfg["allow_plaintext"] == "true")
+	base, err := httpclient.CheckAddress("address", cfg["address"], cfg["allow_plaintext"] == "true")
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", Type, err)
 	}
 	if _, err := apiPath(cfg["mount"]); err != nil {
 		return nil, fmt.Errorf("%s: mount: %w", Type, err)
 	}
-	hc, err := newHTTPClient(cfg["ca_file"])
+	hc, err := httpclient.New(cfg["ca_file"], defaultTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", Type, err)
 	}
@@ -106,11 +105,11 @@ func newAuth(cfg map[string]string) (auth, error) {
 	switch a.method {
 	case "kubernetes-jwt":
 		a.mount = or(cfg["auth_mount"], "kubernetes")
-		a.secret = fromFile(or(cfg["jwt_file"], k8sTokenFile))
+		a.secret = httpclient.FromFile(or(cfg["jwt_file"], k8sTokenFile))
 		return a, need("role")
 	case "jwt":
 		a.mount = or(cfg["auth_mount"], "jwt")
-		a.secret = fromFile(cfg["jwt_file"])
+		a.secret = httpclient.FromFile(cfg["jwt_file"])
 		return a, errors.Join(need("role"), need("jwt_file"))
 	case "approle":
 		a.mount = or(cfg["auth_mount"], "approle")
@@ -118,45 +117,21 @@ func newAuth(cfg map[string]string) (auth, error) {
 			return a, err
 		}
 		var err error
-		a.secret, err = fileOrEnv(cfg, "secret_id")
-		return a, err
+		a.secret, err = httpclient.SecretFrom(cfg, "secret_id")
+		return a, authErr(a.method, err)
 	case "token":
 		var err error
-		a.secret, err = fileOrEnv(cfg, "token")
-		return a, err
+		a.secret, err = httpclient.SecretFrom(cfg, "token")
+		return a, authErr(a.method, err)
 	}
 	return a, errors.New("auth: want kubernetes-jwt, jwt, approle or token")
 }
 
-func fileOrEnv(cfg map[string]string, what string) (func() ([]byte, error), error) {
-	file, env := cfg[what+"_file"], cfg[what+"_env"]
-	switch {
-	case (file == "") == (env == ""):
-		return nil, fmt.Errorf("auth %s needs one of %s_file or %s_env", cfg["auth"], what, what)
-	case file != "":
-		return fromFile(file), nil
+func authErr(method string, err error) error {
+	if err != nil {
+		return fmt.Errorf("auth %s %w", method, err)
 	}
-	return func() ([]byte, error) {
-		v := strings.TrimSpace(os.Getenv(env))
-		if v == "" {
-			return nil, fmt.Errorf("environment variable %s is empty", env)
-		}
-		return []byte(v), nil
-	}, nil
-}
-
-// fromFile reads at every login, because projected tokens are replaced on disk.
-func fromFile(path string) func() ([]byte, error) {
-	return func() ([]byte, error) {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if b = bytes.TrimSpace(b); len(b) == 0 {
-			return nil, fmt.Errorf("%s is empty", path)
-		}
-		return b, nil
-	}
+	return nil
 }
 
 // Close gives back the login token. Static tokens are left alone.

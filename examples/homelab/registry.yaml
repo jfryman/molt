@@ -31,17 +31,18 @@ providers:
     watch_window: 30d
   gitlab:
     type: gitlab-pat
-    shape: 'glpat-[A-Za-z0-9_-]{20,}'
+    shape: &gitlab 'glpat-[A-Za-z0-9_-]{20,}(\.[0-9a-z]{2}\.[0-9a-z]{9})?'
     watch_window: 7d
     config:
       url: https://gitlab.lab.example
+      issuer_token_file: /run/secrets/molt/gitlab-admin      # an administrator's token: only an admin makes tokens for others
   gitlab-projects:
     type: gitlab-project-token
-    shape: 'glpat-[A-Za-z0-9_-]{20,}'
+    shape: *gitlab
     watch_window: 7d
     config:
       url: https://gitlab.lab.example
-      project: "42"
+      issuer_token_file: /run/secrets/molt/gitlab-maintainer # a maintainer of the projects
   storage-console:
     type: manual                    # object storage key made by hand today
     watch_window: 14d
@@ -83,6 +84,7 @@ credentials:
     cadence: 180d
     auto: true
     provider_id: "101"
+    config: {user_id: "12", name: renovate, scopes: "api"}
     last_rotated: 2026-06-01T00:00:00Z
     fingerprint: {kind: sha256, len: 12, current: unknown}
     copies:
@@ -97,6 +99,7 @@ credentials:
     cadence: 90d
     auto: true
     provider_id: "202"
+    config: {project: "team/deploy", name: deploy-bot, scopes: "read_repository,read_registry", access_level: "30"}
     last_rotated: 2026-11-20T00:00:00Z
     fingerprint: {kind: sha256, len: 12, current: unknown}
     copies:

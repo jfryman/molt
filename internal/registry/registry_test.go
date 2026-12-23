@@ -64,7 +64,8 @@ func TestRejects(t *testing.T) {
 		{"bad version", "version: 1", "version: 2", "version"},
 		{"state in no store", "version: 1", "version: 1\nstate: {store: t, path: molt}", `state.store: "t"`},
 		{"copy inside state", "version: 1", "version: 1\nstate: {store: s, path: a}", "molt's own"},
-		{"two_live widened", "type: manual,", "type: gitlab-pat, config: {url: u}, two_live: true,", "only false"},
+		{"provider needs config in the credential", "type: manual,", "type: gitlab-pat, config: {url: u},", "credentials.c.config.user_id: required by gitlab-pat"},
+		{"ends before the next rotation", "type: manual,", `type: gitlab-pat, config: {url: u, lifetime_days: "35"},`, "end before the next rotation"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

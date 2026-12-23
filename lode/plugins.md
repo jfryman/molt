@@ -73,6 +73,7 @@ Behaviour worth knowing:
 | `CheckProbe(cred)` | optional: prove that the probe can say no |
 | `Disable` / `Delete(cred, id)` | retire the old credential |
 | `LastUsed(cred, id)` | when the provider last saw it, if known |
+| `Identify(cred, value)` | optional: the provider's id of a value. molt then checks `provider_id` before it relies on it, or finds it out |
 
 `Disable`, `Delete` and a consumer's refresh can be asked for twice, or late by
 a process that slept: they must do no harm then.
@@ -83,8 +84,8 @@ for a paste on stdin (`molt rotate <id> --paste`, never argv, no echo).
 | Type | Mint | Probe | TwoLive | Delete | Notes |
 |---|---|---|---|---|---|
 | `dnsimple` | human | `/whoami` | yes | human | no token API |
-| `gitlab-pat` | rotate API | `/user` | no | yes | rotate revokes the old token at once |
-| `gitlab-project-token` | rotate API | yes | no | yes | same |
+| `gitlab-pat` | create API | `/personal_access_tokens/self` | yes | revoke | works; the issuer must be an administrator |
+| `gitlab-project-token` | create API | same | yes | revoke | works; the issuer is a maintainer of the project |
 | `manual` | human | optional HTTP probe | yes (`two_live: false` narrows it) | human | works; anything without its own plugin |
 
 ### `manual` config (all optional; without `probe_url` there is no probe)
@@ -99,6 +100,40 @@ for a paste on stdin (`molt rotate <id> --paste`, never argv, no echo).
 | `probe_ok`, `probe_rejected` | status codes; default `200` and `401,403`. Any other status is "don't know" and is tried three times |
 | `probe_expect` | text the answer must contain, for example `"name":"deploy-bot"`: catches a valid value of **another account** |
 | `probe_ca_file`, `probe_allow_plaintext` | as for the store |
+
+### GitLab (`plugin/provider/gitlab`)
+
+| Provider `config` | Meaning |
+|---|---|
+| `url` | `https://host` |
+| `issuer_token_file` or `issuer_token_env` | a token that may create and revoke the others (scope `api`). A project token cannot be one: GitLab refuses that |
+| `lifetime_days` | life of a new token, 1 to 364, default 360. Must be longer than cadence + watch window |
+| `ca_file`, `allow_plaintext` | as for the store |
+
+| Credential `config` | For | Meaning |
+|---|---|---|
+| `name`, `scopes` | both | of the new token; scopes separated by commas |
+| `user_id` | `gitlab-pat` | whose token. A token of another user is never probed as good, nor revoked |
+| `project`, `access_level` | `gitlab-project-token` | path or id; 10 guest, 20 reporter, 30 developer, 40 maintainer |
+
+**Why not GitLab's rotate call.** Measured on GitLab CE 18.6.2
+(`TestWhatRotateDoes`):
+
+| | create + revoke | `POST .../rotate` |
+|---|---|---|
+| old token afterwards | works until it is revoked | dead at once |
+| a second call after a lost answer | makes one more token; molt finds the first by its description and revokes it | **kills the new token too**: GitLab takes the old one for stolen and revokes the family |
+| default life of the new token | a year for personal tokens; a date is required for project tokens | **7 days** |
+| way back | yes (`two_live`) | none |
+
+What rotate has going for it: it needs no issuer. Without one, use `manual` with
+a probe on `/api/v4/personal_access_tokens/self`, and make the token by hand.
+
+Every project token has a bot user of its own, so the user name changes with
+each rotation. A use of the old token shows up a few minutes late, because
+GitLab does not store each one.
+
+### The `manual` probe
 
 The probe first sends a made-up value, which must be rejected: a probe that
 accepts anything proves nothing. That is one failed login per probe run, so

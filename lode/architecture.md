@@ -83,7 +83,8 @@ stateDiagram-v2
 
 `molt rollback` works in every state from `plan` to `await_approval`. Before
 the first write there is nothing to put back: the run is called off and ends
-`failed`.
+`failed`. A credential that molt made in a run that did not keep it is deleted
+again at the provider, once no copy has it.
 
 A provider that is not `two_live` has no way back: where the diagram says
 `rollback`, `hold` or `failed` after the mint, the run ends `broken` and pages.
@@ -140,6 +141,7 @@ does then is stopped in three ways:
 |---|---|
 | write a copy, or put one back | the version check: whoever took over has written that path, so its version moved on. A rollback writes *every* path of the run for this reason, also one that never got the new value |
 | save the run, take or renew the lock, stage a value | the version check |
+| stage a value it already had | molt asks for the lock before and after, and takes the value away again |
 | destroy the staged value | it names versions, and version numbers are never used twice |
 | ask the provider for something, or refresh a reader | molt asks "do I still hold the lock?" right before, by the clock on the wall (Go's monotonic clock stands still while a machine sleeps) |
 
@@ -162,8 +164,8 @@ and logins may change at any time.
 **The one gap.** With a mint API that revokes the old value at once, molt can be
 killed after the provider did it and before the answer is staged. Then both are
 gone, and no client can prevent that. The next run sees it (the old value is
-rejected) and pages. Prefer create-then-revoke over a rotate call where a
-provider has both.
+rejected) and pages. The GitLab providers create and revoke, so they do not
+have it.
 
 Tests (`internal/runstate/kill_test.go`) stop a run at every point of every
 state, against a real dev server, and check each time that a working value is

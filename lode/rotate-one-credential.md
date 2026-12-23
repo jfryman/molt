@@ -1,7 +1,9 @@
 # How to rotate one credential
 
-For a credential that a person makes at the provider (a console, or an API
-without a plugin) and that lives in OpenBao or Vault KV v2. molt tests the new
+For a credential that lives in OpenBao or Vault KV v2. This page is about one
+that a person makes at the provider (a console, or an API without a plugin).
+With a provider that has an API (GitLab), molt makes and removes it itself:
+leave out the paste in section 2 and the removal in section 3. molt tests the new
 value, writes it, checks it in place, watches, and goes back if it does not
 work. You make the new one, remove the old one, and approve that.
 

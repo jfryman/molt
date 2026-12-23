@@ -3,16 +3,12 @@ package openbao
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -50,47 +46,6 @@ type auth struct {
 	role   string
 	roleID string
 	secret func() ([]byte, error) // jwt, secret_id or token
-}
-
-func newHTTPClient(caFile string) (*http.Client, error) {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("ca_file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("ca_file: no certificate found")
-		}
-		tr.TLSClientConfig.RootCAs = pool
-	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   defaultTimeout,
-		// Go would send the token header to wherever a redirect points.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, nil
-}
-
-// checkAddress refuses plain HTTP to anything but this machine.
-func checkAddress(addr string, plaintextOK bool) (string, error) {
-	u, err := url.Parse(addr)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" {
-		return "", errors.New("address: want https://host[:port]")
-	}
-	switch u.Scheme {
-	case "https":
-	case "http":
-		ip := net.ParseIP(u.Hostname())
-		if !plaintextOK && u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return "", errors.New(`address: plain http is only allowed to this machine (or set allow_plaintext: "true")`)
-		}
-	default:
-		return "", errors.New("address: want https://host[:port]")
-	}
-	return strings.TrimRight(u.String(), "/"), nil
 }
 
 // apiPath joins and escapes path parts; parts may contain slashes.
