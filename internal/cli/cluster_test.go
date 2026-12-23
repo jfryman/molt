@@ -97,7 +97,7 @@ spec:
 	want := func(value string, revision int) {
 		t.Helper()
 		pods := strings.Fields(kubectl("", "-n", "app", "get", "pods", "-l", "app=web", "--field-selector=status.phase=Running",
-			"-o", `jsonpath={range .items[?(!@.metadata.deletionTimestamp)]}{.metadata.name} {end}`))
+			"-o", `go-template={{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}`))
 		if len(pods) != 2 {
 			t.Fatalf("%d pods", len(pods))
 		}
