@@ -146,15 +146,51 @@ An AppRole secret id can be probed with a login:
 
 ## Consumer
 
-`Refresh(ref)`: make the reader pick up the new value; return when it has.
+`Refresh(ref)`: make the reader take the value, prove it where that is
+possible, and say in a few words what was done. Consumers run in the order of
+the registry, so put `external-secrets` before the restart of what reads that
+Secret. In a rollback they run again, for the old value.
 
-| Type | Does |
+| Type | Does | Proof |
+|---|---|---|
+| `external-secrets` | sets the annotation `force-sync` on the ExternalSecret, then reads the Secret | the Secret's key has the right fingerprint |
+| `k8s-rollout-restart` | sets the annotation `molt-restarted-for` on the pod template of a Deployment, StatefulSet or DaemonSet | every pod is a new one and ready |
+| `systemd-restart` | restarts a service on the machine molt runs on | it started after the value was in place, and stays up |
+| `none` | nothing: the reader asks the store every time | none |
+| `atlantis`, `webhook` | not built yet | |
+
+After the readers, molt asks the provider about the value that the store holds
+(state `probe`).
+
+**No reader is restarted twice for the same value.** A reader that is through
+is saved in the run. If molt dies between the restart and that, the next one
+sees it: by the annotation, which names the run and the fingerprint, or by the
+start time of the service. A rollback after the restart is one more restart,
+for the old value. A service that never started with the new value is left alone.
+
+| What a consumer finds | molt |
 |---|---|
-| `external-secrets` | annotate the ExternalSecret to force-sync, wait for the Secret's resourceVersion to change |
-| `k8s-rollout-restart` | restart a Deployment/StatefulSet/DaemonSet, wait for rollout |
-| `atlantis` | Terraform consumers: re-render tfvars, or open a keeper MR and drive Atlantis plan/apply |
-| `webhook` | POST; 2xx = refreshed |
-| `none` | reads the store on every run (works; the others are not built yet) |
+| the reader has the value | goes on |
+| the reader did not take it, or does not get up with it | goes back to the old value |
+| no answer (API server down) | stays where it is; `molt resume` |
+
+| Config | For | Meaning |
+|---|---|---|
+| `namespace`, `name`, `key` | external-secrets | the ExternalSecret, and the key of the Secret that holds the value and nothing else |
+| `secret` | external-secrets | the Secret's name, default from the ExternalSecret |
+| `namespace`, `kind`, `name` | k8s-rollout-restart | the workload |
+| `api_server`, `token_file`, `ca_file` | both | default: the pod's service account |
+| `unit`, `scope` | systemd-restart | a `.service`; `user` (default) or `system` |
+| `settle` | systemd-restart | how long it must stay up, default 5s |
+| `timeout` | all | default 2m, 5m, 1m |
+| `probe_url`, `probe_ca_file` | both restarts | the reader's own health address: must answer 2xx afterwards |
+
+Rights in Kubernetes: [examples/kubernetes/rbac.yaml](../examples/kubernetes/rbac.yaml),
+each object by name.
+
+Tests: a stand-in API server (`internal/kubetest`) for kills, pauses and
+outages; a real kind cluster with External Secrets in CI
+(`scripts/kind-test.sh`); real user services of systemd.
 
 ## Notifier
 

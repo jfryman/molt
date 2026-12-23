@@ -30,6 +30,8 @@
   the how-to page, and searches output, event log, traces, stored runs, metrics
   and probe URLs for the test values (plain and base64). Change the page and
   the test together.
+- The Kubernetes consumers also run on a kind cluster: `scripts/kind-test.sh`
+  (docker, kind, kubectl, helm). The systemd tests need a systemd for the user.
 - A new side effect in the engine needs an `e.at("<state>:<what>")` kill point
   behind it; the kill test finds it by itself.
 - State-machine changes need a test that walks the full path and checks

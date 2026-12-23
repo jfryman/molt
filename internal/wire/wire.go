@@ -9,7 +9,10 @@ import (
 	"github.com/jfryman/molt/internal/fingerprint"
 	"github.com/jfryman/molt/internal/registry"
 	"github.com/jfryman/molt/plugin"
+	"github.com/jfryman/molt/plugin/consumer/externalsecrets"
+	"github.com/jfryman/molt/plugin/consumer/k8srollout"
 	"github.com/jfryman/molt/plugin/consumer/none"
+	"github.com/jfryman/molt/plugin/consumer/systemd"
 	"github.com/jfryman/molt/plugin/provider/gitlab"
 	"github.com/jfryman/molt/plugin/provider/manual"
 	"github.com/jfryman/molt/plugin/store/openbao"
@@ -54,10 +57,23 @@ func Build(reg *registry.Registry, ids []string) (*Plugins, error) {
 			return nil, err
 		}
 		for _, cs := range c.Consumers {
-			if cs.Type == none.Type {
+			switch cs.Type {
+			case none.Type:
 				p.Consumers[cs.Type] = none.Consumer{}
-			} else {
+			case externalsecrets.Type:
+				p.Consumers[cs.Type] = externalsecrets.Consumer{}
+			case k8srollout.Type:
+				p.Consumers[cs.Type] = k8srollout.Consumer{}
+			case systemd.Type:
+				p.Consumers[cs.Type] = systemd.Consumer{}
+			default:
 				p.Skipped["consumer "+cs.Type] = errors.New("this consumer type is not built yet")
+				continue
+			}
+			if x, ok := p.Consumers[cs.Type].(plugin.ConfigChecker); ok {
+				if err := x.CheckConfig(cs.Config); err != nil { // checks need no consumer, rotations do
+					p.Skipped["consumer "+cs.Type] = err
+				}
 			}
 		}
 	}

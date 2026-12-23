@@ -219,6 +219,14 @@ func TestPausedForOverAMinute(t *testing.T) {
 	testPausedInTheMiddleOfAWrite(t, time.Minute, 65*time.Second)
 }
 
+func waitStopped(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	var ws syscall.WaitStatus
+	if _, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WUNTRACED, nil); err != nil || !ws.Stopped() {
+		t.Fatalf("did not stop: %v %v", err, ws)
+	}
+}
+
 // Stopped between two actions, at every kind of point. The one that slept must
 // not do anything after it wakes up.
 func TestStoppedAtEachPoint(t *testing.T) {
@@ -234,10 +242,7 @@ func TestStoppedAtEachPoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = cmd.Process.Kill() })
-			var ws syscall.WaitStatus
-			if _, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WUNTRACED, nil); err != nil || !ws.Stopped() {
-				t.Fatalf("did not stop at %s: %v %v", point, err, ws)
-			}
+			waitStopped(t, cmd)
 			time.Sleep(testLockTTL + 50*time.Millisecond)
 			if _, o := l.inProcess("", "resume", "bot"); !strings.Contains(o, "bot: watch") {
 				l.must(newVal, ExitOK, "bot: watch", "rotate", "bot", "--paste")

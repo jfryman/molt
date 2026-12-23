@@ -19,12 +19,16 @@ the old value, and breaks when the old credential goes. This is the step that
 goes wrong in practice; the store's audit log shows who reads a path.
 
 **Write the registry entry.** `copies`: every `store`, `path`, `field`.
-`consumers`: every reader. Only `type: none` works today: molt does nothing for
-it. That fits a reader that asks the store every time. It also fits one that
-refreshes by itself well inside the watch window (External Secrets with a
-`refreshInterval` of an hour), because until then it uses the old value, which
-still works. A reader that loads the value once at start needs a restart that
-molt cannot do yet. Set `auto: true`.
+`consumers`: every reader, in the order in which the value reaches them.
+
+| The reader | Consumer |
+|---|---|
+| asks the store every time | `none` |
+| gets it through External Secrets | `external-secrets` |
+| is a Deployment that takes it at its start | `k8s-rollout-restart`, after `external-secrets` |
+| is a systemd service on molt's machine that takes it at its start | `systemd-restart` |
+
+Their settings are in [plugins.md](plugins.md). Set `auto: true`.
 
 **Not for these yet:**
 - a credential of two parts that change together (key id + key): molt writes one

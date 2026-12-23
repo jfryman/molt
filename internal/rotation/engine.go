@@ -92,33 +92,44 @@ type PathRun struct {
 	NewVersion int      `json:"new_version,omitempty"` // written by this run
 }
 
+// RefreshedReader records a reader that has the value with this fingerprint.
+type RefreshedReader struct {
+	Reader string    `json:"reader"`
+	FP     string    `json:"fp"`
+	At     time.Time `json:"at"`
+}
+
 // Run is one rotation of one credential. It is what gets stored between
 // steps, so it holds fingerprints and versions, never a value.
 type Run struct {
-	ID            string    `json:"id"`
-	CredentialID  string    `json:"credential"`
-	State         State     `json:"state"`
-	StartedAt     time.Time `json:"started_at"`
-	Pins          Pins      `json:"pins,omitempty"` // the registry entries this run relies on
-	OldFP         string    `json:"old_fp,omitempty"`
-	NewFP         string    `json:"new_fp,omitempty"`
-	Paths         []PathRun `json:"paths,omitempty"`
-	OldProviderID string    `json:"old_provider_id,omitempty"`
-	NewProviderID string    `json:"new_provider_id,omitempty"`
-	KeptAt        time.Time `json:"kept_at,omitzero"`
-	WatchUntil    time.Time `json:"watch_until,omitzero"`
-	EndedAt       time.Time `json:"ended_at,omitzero"`
-	MintStarted   bool      `json:"mint_started,omitempty"` // the provider was asked; the answer may be lost
-	AskedHuman    bool      `json:"asked_human,omitempty"`
-	AskedApproval bool      `json:"asked_approval,omitempty"`
-	Approved      bool      `json:"approved,omitempty"`
-	AskedDelete   bool      `json:"asked_delete,omitempty"`
-	OldDisabled   bool      `json:"old_disabled,omitempty"`
-	SkipWatch     bool      `json:"skip_watch,omitempty"`    // a person approved before the window ended
-	WantRollback  bool      `json:"want_rollback,omitempty"` // a person asked for it
-	Conflict      bool      `json:"conflict,omitempty"`      // someone else wrote a copy during the run
-	Reason        string    `json:"reason,omitempty"`
-	Events        []Event   `json:"events"`
+	ID            string            `json:"id"`
+	CredentialID  string            `json:"credential"`
+	State         State             `json:"state"`
+	StartedAt     time.Time         `json:"started_at"`
+	Pins          Pins              `json:"pins,omitempty"` // the registry entries this run relies on
+	OldFP         string            `json:"old_fp,omitempty"`
+	NewFP         string            `json:"new_fp,omitempty"`
+	Paths         []PathRun         `json:"paths,omitempty"`
+	OldProviderID string            `json:"old_provider_id,omitempty"`
+	NewProviderID string            `json:"new_provider_id,omitempty"`
+	WroteFrom     time.Time         `json:"wrote_from,omitzero"`  // right before the first write
+	WrittenAt     time.Time         `json:"written_at,omitzero"`  // every copy has the new value
+	RestoredAt    time.Time         `json:"restored_at,omitzero"` // every copy has the old value again
+	Refreshed     []RefreshedReader `json:"refreshed,omitempty"`
+	KeptAt        time.Time         `json:"kept_at,omitzero"`
+	WatchUntil    time.Time         `json:"watch_until,omitzero"`
+	EndedAt       time.Time         `json:"ended_at,omitzero"`
+	MintStarted   bool              `json:"mint_started,omitempty"` // the provider was asked; the answer may be lost
+	AskedHuman    bool              `json:"asked_human,omitempty"`
+	AskedApproval bool              `json:"asked_approval,omitempty"`
+	Approved      bool              `json:"approved,omitempty"`
+	AskedDelete   bool              `json:"asked_delete,omitempty"`
+	OldDisabled   bool              `json:"old_disabled,omitempty"`
+	SkipWatch     bool              `json:"skip_watch,omitempty"`    // a person approved before the window ended
+	WantRollback  bool              `json:"want_rollback,omitempty"` // a person asked for it
+	Conflict      bool              `json:"conflict,omitempty"`      // someone else wrote a copy during the run
+	Reason        string            `json:"reason,omitempty"`
+	Events        []Event           `json:"events"`
 	// TraceID of the run's root span. A run resumed in another process starts
 	// a new root span linked to this one.
 	TraceID string `json:"trace_id,omitempty"`
@@ -616,12 +627,13 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		return e.write(ctx, r, caps)
 
 	case Refresh:
-		if err := e.refreshAll(ctx, c); err != nil && noAnswer(err) {
+		did, err := e.refreshAll(ctx, r, c, r.NewFP, false)
+		if err != nil && noAnswer(err) {
 			return err
 		} else if err != nil {
 			return e.goBack(ctx, r, caps, err.Error())
 		}
-		return e.move(r, Verify, "")
+		return e.move(r, Verify, did)
 
 	case Verify:
 		for i := range r.Paths {
@@ -893,6 +905,12 @@ func (e *Engine) write(ctx context.Context, r *Run, caps plugin.Capabilities) er
 		return fmt.Errorf("reading the staged new value: %w", err)
 	}
 	gone := err != nil
+	if r.WroteFrom.IsZero() {
+		r.WroteFrom = e.now()
+		if err := e.save(ctx, r); err != nil {
+			return err
+		}
+	}
 	wrote := func() bool {
 		for i := range r.Paths {
 			if r.Paths[i].NewVersion != 0 {
@@ -958,6 +976,7 @@ func (e *Engine) write(ctx context.Context, r *Run, caps plugin.Capabilities) er
 			return err
 		}
 	}
+	r.WrittenAt = e.now()
 	return e.move(r, Refresh, fmt.Sprintf("wrote %d paths with check-and-set", len(r.Paths)))
 }
 
@@ -1047,24 +1066,65 @@ func (e *Engine) deleteOld(ctx context.Context, r *Run, c *registry.Credential, 
 	return e.move(r, DeleteOld, note)
 }
 
-func (e *Engine) refreshAll(ctx context.Context, c *registry.Credential) error {
+// refreshAll makes every reader take the value with fingerprint fp. A reader
+// that is through is saved at once, and left alone when this step is done again.
+func (e *Engine) refreshAll(ctx context.Context, r *Run, c *registry.Credential, fp string, foreign bool) (string, error) {
+	shape := e.Registry.Providers[c.Provider].ShapeRegexp()
+	since, other := r.WrittenAt, time.Time{}
+	if fp == r.OldFP {
+		since = r.RestoredAt
+		// Someone may have started a reader in the middle of the writes.
+		if other = r.WroteFrom; other.IsZero() {
+			other = r.StartedAt
+		}
+	}
+	var did []string
+next:
 	for i, cs := range c.Consumers {
+		for _, d := range r.Refreshed {
+			if d.Reader == cs.Key() && d.FP == fp {
+				if d.At.After(since) {
+					since = d.At
+				}
+				continue next
+			}
+		}
 		if err := e.held(); err != nil {
-			return fmt.Errorf("%w: %w", plugin.ErrUnavailable, err)
+			return "", fmt.Errorf("%w: %w", plugin.ErrUnavailable, err)
 		}
 		cctx, span := e.tracer().Start(ctx, SpanConsumer, trace.WithAttributes(
 			attribute.String("molt.consumer.type", cs.Type), attribute.Int("molt.consumer.index", i)))
-		err := e.Consumers[cs.Type].Refresh(cctx, plugin.ConsumerRef{Type: cs.Type, Config: cs.Config})
+		cr := plugin.ConsumerRef{Type: cs.Type, Config: cs.Config, RunID: r.ID, Fingerprint: fp, Since: since, OtherSince: other}
+		if !foreign {
+			cr.Matches = func(v []byte) bool {
+				canon, err := fingerprint.Canonicalize(v, shape)
+				if err != nil {
+					return false
+				}
+				got, err := e.fp(cctx, c, canon)
+				return err == nil && got == fp
+			}
+		}
+		say, err := e.Consumers[cs.Type].Refresh(cctx, cr)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 		}
 		span.End()
 		if err != nil {
-			return fmt.Errorf("refresh consumer %d (%s): %w", i, cs.Type, err)
+			return "", fmt.Errorf("refresh consumer %d (%s): %w", i, cs.Type, err)
+		}
+		if say != "" {
+			did = append(did, say)
+		}
+		e.at(fmt.Sprintf("%s:reader%d", r.State, i))
+		since = e.now() // the next one may read what this one made
+		r.Refreshed = append(r.Refreshed, RefreshedReader{Reader: cs.Key(), FP: fp, At: since})
+		if err := e.save(ctx, r); err != nil {
+			return "", err
 		}
 	}
-	return nil
+	return strings.Join(did, "; "), nil
 }
 
 // settle is look, once no write of this run can still arrive. A path that was
@@ -1120,7 +1180,14 @@ func (e *Engine) rollback(ctx context.Context, r *Run, c *registry.Credential, c
 	if len(failed) > 0 {
 		return e.broken(ctx, r, "rollback failed: "+strings.Join(failed, "; ")+" (started because: "+r.Reason+")")
 	}
-	if err := e.refreshAll(ctx, c); err != nil && noAnswer(err) {
+	if r.RestoredAt.IsZero() {
+		r.RestoredAt = e.now()
+		if err := e.save(ctx, r); err != nil {
+			return err
+		}
+	}
+	did, err := e.refreshAll(ctx, r, c, r.OldFP, len(foreign) > 0)
+	if err != nil && noAnswer(err) {
 		e.notify(ctx, r, plugin.Page, "the old value is back in the store, but a reader may still have the new one: "+err.Error(), "molt resume "+r.CredentialID)
 		return err
 	} else if err != nil {
@@ -1151,6 +1218,9 @@ func (e *Engine) rollback(ctx context.Context, r *Run, c *registry.Credential, c
 	works := "and works"
 	if !caps.Probe {
 		works = "(not tested: no probe)"
+	}
+	if did != "" {
+		works += "; " + did
 	}
 	e.notify(ctx, r, plugin.Warning, "the old value is back in every copy "+works+". Reason: "+r.Reason, "review before the next rotation")
 	return e.move(r, RolledBack, "previous version restored "+works+gone)

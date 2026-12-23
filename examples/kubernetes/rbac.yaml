@@ -1,0 +1,29 @@
+# What molt needs for one credential with an external-secrets and a
+# k8s-rollout-restart consumer: these objects by name, and nothing else. CI runs
+# the consumers with exactly this (scripts/kind-test.sh).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: molt, namespace: app}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: molt, namespace: app}
+rules:
+  - apiGroups: [external-secrets.io]
+    resources: [externalsecrets]
+    resourceNames: [web-token]
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [web-secret]   # to compare its fingerprint
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [web]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: molt, namespace: app}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: molt}
+subjects: [{kind: ServiceAccount, name: molt, namespace: app}]

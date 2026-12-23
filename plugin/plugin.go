@@ -156,17 +156,40 @@ type Identifier interface {
 	Identify(ctx context.Context, cred CredentialRef, value []byte) (providerID string, err error)
 }
 
-// ConsumerRef names one consumer and its plugin configuration.
+// ConsumerRef names one consumer, its plugin configuration, and the value its
+// reader must have in the end.
 type ConsumerRef struct {
 	Type   string
 	Config map[string]string
+	RunID  string
+	// Fingerprint of the value: the new one, or in a rollback the old one.
+	Fingerprint string
+	// Matches reports whether a value has that fingerprint. It is nil when
+	// someone else wrote a copy, so nobody knows what the reader should have.
+	Matches func(value []byte) bool
+	// Since is when that value was in place: a reader that started later has it.
+	Since time.Time
+	// OtherSince is set in a rollback: when the new value was first in place. A
+	// reader that has not started since then never had it.
+	OtherSince time.Time
 }
 
 // Consumer makes a reader of the credential pick up the new value.
 // First implementations: External Secrets force-sync, Kubernetes rollout
-// restart, Atlantis/Terraform, webhook.
+// restart, systemd restart.
 type Consumer interface {
-	Refresh(ctx context.Context, ref ConsumerRef) error
+	// Refresh returns once the reader has the value, and says what it did in a
+	// few words without a value. Called again for the same run and fingerprint
+	// (molt was killed, or slept) it must not restart the reader again.
+	// ErrUnavailable means "don't know", any other error that the reader
+	// did not take the value.
+	Refresh(ctx context.Context, ref ConsumerRef) (did string, err error)
+}
+
+// ConfigChecker is optional: a consumer that finds mistakes in its config
+// before a run begins.
+type ConfigChecker interface {
+	CheckConfig(cfg map[string]string) error
 }
 
 // Severity of a Notice.
