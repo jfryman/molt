@@ -110,6 +110,7 @@ type Run struct {
 	Approved      bool      `json:"approved,omitempty"`
 	AskedDelete   bool      `json:"asked_delete,omitempty"`
 	OldDisabled   bool      `json:"old_disabled,omitempty"`
+	SkipWatch     bool      `json:"skip_watch,omitempty"`    // a person approved before the window ended
 	WantRollback  bool      `json:"want_rollback,omitempty"` // a person asked for it
 	Conflict      bool      `json:"conflict,omitempty"`      // someone else wrote a copy during the run
 	Reason        string    `json:"reason,omitempty"`
@@ -137,6 +138,10 @@ func (r *Run) PasteRejected() string { return r.rejected }
 
 // Approve grants removing the old credential after the watch window.
 func (r *Run) Approve() { r.Approved = true }
+
+// ApproveNow is Approve without waiting for the watch window, for a credential
+// that leaked.
+func (r *Run) ApproveNow() { r.Approved, r.SkipWatch = true, true }
 
 // AskRollback makes the next step go back to the old value. It is possible
 // from the first write until the old credential is approved for removal.
@@ -216,7 +221,7 @@ func (r *Run) Waiting() bool {
 	case AwaitApproval:
 		return !r.Approved && !r.WantRollback
 	case Watch:
-		return !r.WantRollback
+		return !r.WantRollback && !r.SkipWatch
 	case DeleteOld:
 		return true
 	}
@@ -624,6 +629,9 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 				return e.hold(ctx, r, "old credential used at "+at.UTC().Format(time.RFC3339)+" after the rotation; delete blocked")
 			}
 		}
+		if r.SkipWatch {
+			return e.move(r, AwaitApproval, "a person approved removing the old credential before the watch window ended")
+		}
 		if e.now().Before(r.WatchUntil) {
 			return e.move(r, Watch, "")
 		}
@@ -937,7 +945,7 @@ func (e *Engine) deleteOld(ctx context.Context, r *Run, c *registry.Credential, 
 	if !r.AskedDelete {
 		r.AskedDelete = true
 		note = "the old credential still works"
-		e.notify(ctx, r, plugin.Action, "the old credential still works: remove it at the provider", "then: molt resume "+r.CredentialID)
+		e.notify(ctx, r, plugin.Action, "the old credential still works: remove it at the provider", "molt resume "+r.CredentialID)
 	}
 	return e.move(r, DeleteOld, note)
 }

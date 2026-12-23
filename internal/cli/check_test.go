@@ -25,12 +25,16 @@ type api struct {
 	*httptest.Server
 	mu   sync.Mutex
 	live map[string]bool
-	seen []string // request lines and URLs, which must never hold a value
-	down bool
+	seen []string       // request lines and URLs, which must never hold a value
+	uses map[string]int // value -> accepted uses left before it dies
 }
 
+// dieAfter makes the provider accept a value n more times, then never again.
+func (a *api) dieAfter(v string, n int) { a.mu.Lock(); a.uses[v] = n; a.mu.Unlock() }
+func (a *api) isLive(v string) bool     { a.mu.Lock(); defer a.mu.Unlock(); return a.live[v] }
+
 func newAPI(t *testing.T, live ...string) *api {
-	a := &api{live: map[string]bool{}}
+	a := &api{live: map[string]bool{}, uses: map[string]int{}}
 	for _, v := range live {
 		a.live[v] = true
 	}
@@ -40,11 +44,14 @@ func newAPI(t *testing.T, live ...string) *api {
 		a.seen = append(a.seen, r.Method+" "+r.URL.String())
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch {
-		case a.down:
-			w.WriteHeader(http.StatusBadGateway)
 		case !a.live[tok]:
 			w.WriteHeader(http.StatusUnauthorized)
 			fmt.Fprintf(w, "no such token: %s", tok) // rude servers do this
+		default:
+			if n, ok := a.uses[tok]; ok {
+				a.uses[tok] = n - 1
+				a.live[tok] = n > 1
+			}
 		}
 	}))
 	t.Cleanup(a.Close)

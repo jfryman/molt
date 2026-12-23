@@ -1,0 +1,106 @@
+# How to rotate one credential
+
+For a credential that a person makes at the provider (a console, or an API
+without a plugin) and that lives in OpenBao or Vault KV v2. molt tests the new
+value, writes it, checks it in place, watches, and goes back if it does not
+work. You make the new one, remove the old one, and approve that.
+
+You need the `molt` binary, a registry file, and a login for molt with the
+policy below. Start from [examples/manual/registry.yaml](../examples/manual/registry.yaml).
+Tests run exactly these steps with exactly this policy
+(`internal/cli/rotate_test.go`).
+
+## 1. Before the first time
+
+**Find every copy and every reader.** A copy that is not in the registry keeps
+the old value, and breaks when the old credential goes. This is the step that
+goes wrong in practice; the store's audit log shows who reads a path.
+
+**Write the registry entry.** `copies`: every `store`, `path`, `field`.
+`consumers`: every reader. Only `type: none` works today, which means "asks the
+store every time". A reader that loads the value once at start needs a restart
+that molt cannot do yet, so do not use molt for it yet. Set `auto: true`.
+
+**Give it a probe** (`probe_url`, see [plugins.md](plugins.md)): a harmless
+request that works only with a valid value. Without one, molt cannot tell a good
+value from a bad one and cannot roll back by itself.
+
+**Give molt a narrow policy.** One `data` and one `metadata` line per path of
+this credential, and the four state paths:
+
+```hcl
+path "secret/data/status-page/api"     { capabilities = ["read", "update"] }
+path "secret/metadata/status-page/api" { capabilities = ["read"] }
+
+path "secret/data/molt/runs/status-page-token"       { capabilities = ["create", "read", "update"] }
+path "secret/data/molt/locks/status-page-token"      { capabilities = ["create", "read", "update"] }
+path "secret/data/molt/staged/status-page-token"     { capabilities = ["create", "read", "update"] }
+path "secret/metadata/molt/staged/status-page-token" { capabilities = ["delete"] }
+```
+
+Nobody else should be able to read `molt/staged/*`: during a rotation it holds
+the new value. An hmac fingerprint also needs `update` on
+`transit/hmac/<key>`.
+
+**Check it all**, which changes nothing:
+
+```sh
+export MOLT_REGISTRY=registry.yaml
+molt verify status-page-token
+```
+
+Go on when it says `probe ok` and lists no problem. Put the fingerprint it shows
+into the registry as `current`.
+
+## 2. Rotate
+
+1. At the provider, create a new credential with the same rights. **Keep the old one.**
+2. Hand it to molt. It asks for the value and does not show it:
+
+   ```sh
+   molt rotate status-page-token --paste
+   ```
+
+   From a file or another program, pipe it in. Never type it as an argument.
+3. Read the last lines:
+
+| It ends with | Meaning | Do |
+|---|---|---|
+| `watch` | the new value is in every copy and works; the old one works too | go to section 3 |
+| `value not taken` | not pasted cleanly, or it is the old one; nothing changed | paste again, same command |
+| `failed` | the provider rejects the new value, or molt could not read something; nothing was written | fix it, start again |
+| `hold` | copies disagree, or someone else wrote one; their write is kept | look at the reason, fix, start again |
+| `rolled_back` | the new value stopped working in place; the old one is back and works | find out why before you try again |
+| `broken` | neither value is known to work | act now, see below |
+| `stopped: ...` | the store or provider gave no answer, or you interrupted it | `molt resume status-page-token` |
+
+4. Copy the lines under "record it in the registry" into the registry, by PR.
+   The next rotation holds until you do.
+
+## 3. Watch, approve, remove the old one
+
+- During the watch window both work. If something breaks that the probe did not
+  see: `molt rollback status-page-token` puts the old value back.
+  If you had recorded the new fingerprint already, set `current` back too.
+- After the window: `molt resume status-page-token`, then
+  `molt approve status-page-token`. There is no way back from here.
+- Remove the old credential at the provider, then run `molt resume
+  status-page-token` once more. It ends `done` only when the provider rejects
+  the old value.
+
+`molt status` shows where every credential is and what comes next.
+
+**After a leak**, do not wait for the window: `molt approve status-page-token
+--skip-watch` right after step 2, remove the old one, `molt resume`.
+
+## When it goes wrong
+
+- **molt or the machine died.** Wait a minute for its lock to end, then
+  `molt resume`. It carries on or rolls back.
+- **`another molt is working on this credential`.** It says who and until when.
+- **`broken`.** The new value is still in `molt/staged/<id>` and the old one in
+  the version history of the copy. Test both at the provider, put the one that
+  works into every copy, set `current` in the registry to its fingerprint
+  (`molt fingerprint --stdin`), then rotate again with `--discard-staged`.
+- **The old value is wanted after `done`.** It is in the version history but
+  dead at the provider. Rotate again.

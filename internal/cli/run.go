@@ -1,0 +1,426 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/jfryman/molt/internal/metrics"
+	"github.com/jfryman/molt/internal/registry"
+	"github.com/jfryman/molt/internal/rotation"
+	"github.com/jfryman/molt/internal/runstate"
+	"github.com/jfryman/molt/internal/wire"
+	"github.com/jfryman/molt/plugin"
+)
+
+// parseMixed is parse with flags allowed after the arguments too
+// ("molt rotate ID --paste").
+func parseMixed(fs *flag.FlagSet, args []string, env Env) ([]string, bool) {
+	var ids []string
+	for {
+		if !parse(fs, args, env) {
+			return nil, false
+		}
+		if fs.NArg() == 0 {
+			return ids, true
+		}
+		ids = append(ids, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+// openState returns the run store, or nil when the registry has no state.
+func openState(reg *registry.Registry, p *wire.Plugins, env Env) (*runstate.Store, error) {
+	if reg.State == nil {
+		return nil, nil
+	}
+	docs, err := p.AddStore(reg, reg.State.Store)
+	if err != nil {
+		return nil, err
+	}
+	return &runstate.Store{Docs: docs, Base: reg.State.Path, TTL: env.lockTTL}, nil
+}
+
+// stderrNotifier shows notices to the person at the terminal.
+type stderrNotifier struct{ w io.Writer }
+
+func (n stderrNotifier) Notify(_ context.Context, x plugin.Notice) error {
+	fmt.Fprintf(n.w, "[%s] %s: %s\n", x.Severity, x.CredentialID, x.Message)
+	if x.NextAction != "" {
+		fmt.Fprintf(n.w, "    next: %s\n", x.NextAction)
+	}
+	return nil
+}
+
+// eventLine is one line of the event log.
+type eventLine struct {
+	Credential string `json:"credential"`
+	RunID      string `json:"run_id"`
+	rotation.Event
+	OldFP string `json:"old_fp,omitempty"`
+	NewFP string `json:"new_fp,omitempty"`
+}
+
+// journal shows and logs a run's events once they are saved.
+type journal struct {
+	*runstate.Session
+	out  io.Writer
+	log  io.Writer // nil = none
+	seen int
+}
+
+func (j *journal) Save(ctx context.Context, r *rotation.Run) error {
+	if err := j.Session.Save(ctx, r); err != nil {
+		return err
+	}
+	for ; j.seen < len(r.Events); j.seen++ {
+		ev := r.Events[j.seen]
+		fmt.Fprintf(j.out, "%s  %-14s -> %-14s %s\n", ev.At.UTC().Format("15:04:05Z"), ev.From, ev.To, ev.Note)
+		if j.log != nil {
+			b, err := json.Marshal(eventLine{r.CredentialID, r.ID, ev, r.OldFP, r.NewFP})
+			if err == nil {
+				_, err = j.log.Write(append(b, '\n'))
+			}
+			if err != nil {
+				// The event is in the stored run; the rotation goes on.
+				fmt.Fprintln(j.out, "warning: could not write the event log")
+			}
+		}
+	}
+	return nil
+}
+
+func cmdRun(name string, args []string, env Env) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	regPath := fs.String("registry", "", "registry file")
+	logPath := fs.String("event-log", "", "append JSON lines to this file (- = stderr)")
+	paste, discard, skipWatch := new(bool), new(bool), new(bool)
+	switch name {
+	case "rotate":
+		paste = fs.Bool("paste", false, "read the new value from stdin")
+		discard = fs.Bool("discard-staged", false, "drop the value a broken run left behind")
+	case "approve":
+		skipWatch = fs.Bool("skip-watch", false, "do not wait for the watch window")
+	}
+	ids, ok := parseMixed(fs, args, env)
+	if !ok {
+		return ExitUsage
+	}
+	say := func(code int, format string, a ...any) int {
+		fmt.Fprintf(env.Stderr, "molt "+name+": "+format+"\n", a...)
+		return code
+	}
+	if *regPath == "" {
+		return say(ExitUsage, "--registry is required")
+	}
+	reg, err := registry.Load(*regPath)
+	if err != nil {
+		return say(ExitError, "%v", err)
+	}
+	if name != "resume" && len(ids) != 1 {
+		return say(ExitUsage, "want one credential id (values are never taken from arguments)")
+	}
+	if ids, err = knownIDs(reg, ids); err != nil {
+		return say(ExitUsage, "%v", err)
+	}
+	if reg.State == nil {
+		return say(ExitError, "the registry has no state: block, so a run could not survive a restart; add one (lode/registry.md)")
+	}
+	var log io.Writer
+	switch *logPath {
+	case "":
+	case "-":
+		log = env.Stderr
+	default:
+		f, err := os.OpenFile(*logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
+		if err != nil {
+			return say(ExitError, "event log: %v", err)
+		}
+		defer f.Close()
+		log = f
+	}
+	worst := ExitOK
+	for _, id := range ids {
+		code := runOne(name, id, reg, log, *paste, *discard, *skipWatch, len(ids) > 1, env)
+		if code > worst {
+			worst = code
+		}
+	}
+	return worst
+}
+
+// runOne drives one credential's run as far as it goes.
+func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, discard, skipWatch, many bool, env Env) int {
+	say := func(code int, format string, a ...any) int {
+		fmt.Fprintf(env.Stderr, "molt "+name+": "+id+": "+format+"\n", a...)
+		return code
+	}
+	p, err := wire.Build(reg, []string{id})
+	if err != nil {
+		return say(ExitError, "%v", err)
+	}
+	defer closeWithin(env.Ctx, p)
+	runs, err := openState(reg, p, env)
+	if err != nil {
+		return say(ExitError, "%v", err)
+	}
+	if many {
+		// resume without ids: leave credentials without an open run alone.
+		rec, err := runs.Peek(env.Ctx, id)
+		if err != nil {
+			return say(ExitError, "reading the run: %v", err)
+		}
+		if rec.Run == nil || rec.Run.State.Terminal() {
+			return ExitOK
+		}
+	}
+	if len(p.Skipped) > 0 {
+		return say(ExitError, "%s", sortedReasons(p.Skipped))
+	}
+	x, err := runs.Open(env.Ctx, id)
+	if errors.Is(err, runstate.ErrBusy) {
+		return say(ExitBusy, "%v", err)
+	}
+	if err != nil {
+		return say(ExitError, "%v", err)
+	}
+	defer x.Close()
+	ctx := x.Context()
+	j := &journal{Session: x, out: env.Stdout, log: log}
+	eng := &rotation.Engine{Registry: reg, Stores: p.Stores, Keyed: p.Keyed, Providers: p.Providers, Consumers: p.Consumers,
+		Notifier: stderrNotifier{env.Stderr}, Now: env.Now, Persist: j, Hook: env.hook}
+
+	r := x.Run()
+	open := r != nil && !r.State.Terminal()
+	if r != nil {
+		j.seen = len(r.Events)
+	}
+	switch name {
+	case "rotate":
+		if open && !(paste && r.State == rotation.AwaitHuman) {
+			return say(ExitBusy, "a run is already open in state %s; next: %s", r.State, nextStep(r, env.Now()))
+		}
+		if !open {
+			if err := x.Prepare(ctx, discard); err != nil {
+				return say(ExitProblem, "%v", err)
+			}
+			j.seen = 0
+			if r, err = eng.Start(ctx, id); err != nil {
+				return say(ExitError, "%v", err)
+			}
+			open = true
+		} else {
+			eng.Resume(ctx, r)
+		}
+	case "resume":
+		if r != nil {
+			eng.Resume(ctx, r)
+		}
+		if !open {
+			fmt.Fprintf(env.Stdout, "%s: no open run\n", id)
+			return ExitOK
+		}
+	case "approve":
+		switch {
+		case !open:
+			return say(ExitProblem, "no open run")
+		case r.State == rotation.Watch && skipWatch:
+			r.ApproveNow()
+		case r.State == rotation.Watch && env.Now().Before(r.WatchUntil):
+			return say(ExitProblem, "the watch window ends %s; approve after that, or use --skip-watch", r.WatchUntil.UTC().Format(time.RFC3339))
+		case r.State == rotation.Watch, r.State == rotation.AwaitApproval:
+			r.Approve()
+		default:
+			return say(ExitProblem, "nothing to approve in state %s", r.State)
+		}
+		eng.Resume(ctx, r)
+	case "rollback":
+		if !open {
+			return say(ExitProblem, "no open run; to go back after a finished run, rotate again")
+		}
+		if err := r.AskRollback(); err != nil {
+			return say(ExitProblem, "%v", err)
+		}
+		eng.Resume(ctx, r)
+	}
+	defer eng.Suspend(r)
+
+	err = eng.Advance(ctx, r)
+	if err == nil && paste && r.State == rotation.AwaitHuman {
+		// Ask only now: the copies are fine, so the value will not be wasted.
+		var v []byte
+		if v, err = readSecret(env); err == nil {
+			r.Paste(v)
+			clear(v)
+			err = eng.Advance(ctx, r)
+		}
+	}
+	if err != nil {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+			err = cause
+		}
+		return say(ExitError, "stopped: %v\n    nothing is lost; next: molt resume %s", err, id)
+	}
+	code := report(env, reg, r)
+	if name == "rollback" && r.State == rotation.RolledBack {
+		return ExitOK // this is what was asked for
+	}
+	return code
+}
+
+// report says where the run stands and picks the exit code.
+func report(env Env, reg *registry.Registry, r *rotation.Run) int {
+	fmt.Fprintf(env.Stdout, "\n%s: %s", r.CredentialID, r.State)
+	if r.State.Terminal() && r.State != rotation.Done {
+		fmt.Fprintf(env.Stdout, ": %s", r.Reason)
+	}
+	fmt.Fprintln(env.Stdout)
+	if n := nextStep(r, env.Now()); n != "" {
+		fmt.Fprintln(env.Stdout, "next:", n)
+	}
+	if e := registryEdit(reg, r); e != "" {
+		fmt.Fprint(env.Stdout, e)
+	}
+	switch {
+	case r.PasteRejected() != "":
+		fmt.Fprintf(env.Stderr, "value not taken: %s\n", r.PasteRejected())
+		return ExitRejected
+	case r.State == rotation.Broken:
+		return ExitBroken
+	case r.State == rotation.RolledBack, r.State == rotation.Hold, r.State == rotation.Failed:
+		return ExitProblem
+	}
+	return ExitOK
+}
+
+// nextStep is what a person (or a timer) does next.
+func nextStep(r *rotation.Run, now time.Time) string {
+	id := r.CredentialID
+	switch r.State {
+	case rotation.AwaitHuman:
+		return "create a new credential at the provider, keep the old one, then: molt rotate " + id + " --paste"
+	case rotation.Watch:
+		if now.Before(r.WatchUntil) {
+			return "watching until " + r.WatchUntil.UTC().Format(time.RFC3339) + ", then: molt resume " + id + " (to go back: molt rollback " + id + ")"
+		}
+		return "molt resume " + id
+	case rotation.AwaitApproval:
+		return "molt approve " + id + " (to go back: molt rollback " + id + ")"
+	case rotation.DeleteOld:
+		return "remove the old credential at the provider, then: molt resume " + id
+	case rotation.Done, rotation.RolledBack, rotation.Failed:
+		return ""
+	case rotation.Hold:
+		return "look at the reason, then rotate again"
+	case rotation.Broken:
+		return "check the provider and the consumers now"
+	}
+	return "molt resume " + id
+}
+
+// registryEdit is the change a rotation makes to the registry, while the
+// registry does not have it yet.
+func registryEdit(reg *registry.Registry, r *rotation.Run) string {
+	c := reg.Credentials[r.CredentialID]
+	if c != nil && r.State == rotation.RolledBack && r.NewFP != "" && c.Fingerprint.Current == r.NewFP {
+		return fmt.Sprintf("the registry already has the new fingerprint: set credentials.%s.fingerprint.current back to %q\n", r.CredentialID, r.OldFP)
+	}
+	if c == nil || r.KeptAt.IsZero() || r.State == rotation.RolledBack || r.NewFP == c.Fingerprint.Current {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "record it in the registry, under credentials.%s:\n", r.CredentialID)
+	fmt.Fprintf(&b, "    last_rotated: %s\n", r.KeptAt.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "    fingerprint: {kind: %s, len: %d, current: %q, previous: %q}\n", c.Fingerprint.Kind, c.Fingerprint.Len, r.NewFP, r.OldFP)
+	if r.NewProviderID != "" {
+		fmt.Fprintf(&b, "    provider_id: %q\n", r.NewProviderID)
+	}
+	return b.String()
+}
+
+func cmdStatus(args []string, env Env) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	regPath := fs.String("registry", "", "registry file")
+	metricsFile := fs.String("metrics-file", "", "also write Prometheus metrics to this file")
+	ids, ok := parseMixed(fs, args, env)
+	if !ok {
+		return ExitUsage
+	}
+	fail := func(code int, err any) int { fmt.Fprintln(env.Stderr, "molt status:", err); return code }
+	if *regPath == "" {
+		return fail(ExitUsage, "--registry is required")
+	}
+	reg, err := registry.Load(*regPath)
+	if err != nil {
+		return fail(ExitError, err)
+	}
+	one := len(ids) == 1
+	if ids, err = knownIDs(reg, ids); err != nil {
+		return fail(ExitUsage, err)
+	}
+	p, err := wire.Build(reg, nil)
+	if err != nil {
+		return fail(ExitError, err)
+	}
+	defer closeWithin(env.Ctx, p)
+	runs, err := openState(reg, p, env)
+	if err == nil && runs == nil {
+		err = errors.New("the registry has no state: block")
+	}
+	if err != nil {
+		return fail(ExitError, err)
+	}
+	var ms metrics.Set
+	var detail *rotation.Run
+	tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "CREDENTIAL\tSTATE\tSTARTED\tOLD\tNEW\tNEXT")
+	for _, id := range ids {
+		rec, err := runs.Peek(env.Ctx, id)
+		if err != nil {
+			return fail(ExitError, fmt.Sprintf("%s: %v", id, err))
+		}
+		ms.AddCredential(id, reg.Credentials[id], rec, env.Now())
+		r := rec.Run
+		if r == nil {
+			fmt.Fprintf(tw, "%s\tnever run\t-\t-\t-\t\n", id)
+			continue
+		}
+		detail = r
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", id, r.State, r.StartedAt.UTC().Format("2006-01-02 15:04Z"), dash(r.OldFP), dash(r.NewFP), nextStep(r, env.Now()))
+	}
+	tw.Flush()
+	if one && detail != nil {
+		fmt.Fprintln(env.Stdout)
+		for _, ev := range detail.Events {
+			fmt.Fprintf(env.Stdout, "%s  %-14s -> %-14s %s\n", ev.At.UTC().Format(time.RFC3339), ev.From, ev.To, ev.Note)
+		}
+		if detail.Reason != "" {
+			fmt.Fprintln(env.Stdout, "reason:", detail.Reason)
+		}
+		fmt.Fprint(env.Stdout, registryEdit(reg, detail))
+	}
+	if *metricsFile != "" {
+		if err := ms.WriteFile(*metricsFile); err != nil {
+			return fail(ExitError, err)
+		}
+	}
+	return ExitOK
+}
+
+// sortedReasons keeps messages stable when several plugins are missing.
+func sortedReasons(m map[string]error) string {
+	var out []string
+	for k, v := range m {
+		out = append(out, k+": "+v.Error())
+	}
+	sort.Strings(out)
+	return strings.Join(out, "; ")
+}

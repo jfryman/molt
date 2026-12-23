@@ -4,6 +4,7 @@ One YAML file, `version: 1`, reviewed in git. It holds **paths and
 fingerprints, never values**. Decoding is strict: an unknown key (for example
 `value:`) is an error. Code: `internal/registry`. Examples:
 [examples/minimal](../examples/minimal/registry.yaml),
+[examples/manual](../examples/manual/registry.yaml) (a person makes the new value),
 [examples/homelab](../examples/homelab/registry.yaml).
 
 ## Top level
@@ -12,6 +13,7 @@ fingerprints, never values**. Decoding is strict: an unknown key (for example
 |---|---|
 | `version` | `1` |
 | `stores.<name>` | `type` (a SecretStore plugin) + `config` |
+| `state` | `store` + `path`: where molt keeps runs, locks and the staged new value. Required by `rotate`; nobody else uses that path, and no copy may be inside it |
 | `providers.<name>` | a provider instance: `type`, `shape`, `watch_window`, `two_live`, `auto_delete`, `config` |
 | `notifiers.<name>` | `type`, `severities` (info, action, warning, page), `config` |
 | `credentials.<id>` | one rotated secret (below) |
@@ -58,4 +60,6 @@ fingerprints, never values**. Decoding is strict: an unknown key (for example
 People add and change entries by PR. molt itself only updates
 `fingerprint.current`, `fingerprint.previous`, `provider_id` and
 `last_rotated` after a rotation, also by PR/MR (open question 1 in
-[decisions.md](decisions.md)).
+[decisions.md](decisions.md)). The PR is not built yet: `molt rotate` and `molt
+status` print the lines to change, `molt drift` says `registry-behind`, and the
+next rotation holds until the registry is right.

@@ -8,6 +8,9 @@ import (
 	"github.com/jfryman/molt/plugin"
 )
 
+// Type is the registry's name for this consumer.
+const Type = "none"
+
 // Consumer implements plugin.Consumer.
 type Consumer struct{}
 

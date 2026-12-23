@@ -10,6 +10,7 @@ import (
 	"github.com/jfryman/molt/internal/check"
 	"github.com/jfryman/molt/internal/metrics"
 	"github.com/jfryman/molt/internal/registry"
+	"github.com/jfryman/molt/internal/runstate"
 	"github.com/jfryman/molt/internal/wire"
 )
 
@@ -38,7 +39,8 @@ func cmdCheck(name string, args []string, env Env) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	regPath := fs.String("registry", "", "registry file (required)")
 	metricsFile := fs.String("metrics-file", "", "also write Prometheus metrics to this file")
-	if !parse(fs, args, env) {
+	ids, ok := parseMixed(fs, args, env)
+	if !ok {
 		return ExitUsage
 	}
 	if *regPath == "" {
@@ -50,8 +52,7 @@ func cmdCheck(name string, args []string, env Env) int {
 		fmt.Fprintln(env.Stderr, err)
 		return ExitError
 	}
-	ids, err := knownIDs(reg, fs.Args())
-	if err != nil {
+	if ids, err = knownIDs(reg, ids); err != nil {
 		fmt.Fprintf(env.Stderr, "molt %s: %v\n", name, err)
 		return ExitUsage
 	}
@@ -61,6 +62,11 @@ func cmdCheck(name string, args []string, env Env) int {
 		return ExitError
 	}
 	defer closeWithin(env.Ctx, p)
+	runs, err := openState(reg, p, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "molt %s: %v\n", name, err)
+		return ExitError
+	}
 
 	var ms metrics.Set
 	tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
@@ -69,8 +75,15 @@ func cmdCheck(name string, args []string, env Env) int {
 	var tail []string
 	for _, id := range ids {
 		var r check.Result
+		var rec runstate.Record
+		if runs != nil {
+			if rec, err = runs.Peek(env.Ctx, id); err != nil {
+				fmt.Fprintf(env.Stderr, "molt %s: %s: reading the last run: %v\n", name, id, err)
+				unknown++
+			}
+		}
 		if name == "verify" {
-			r = check.Verify(env.Ctx, reg, p, id)
+			r = check.Verify(env.Ctx, reg, p, id, rec.Run)
 			tail = append(tail, fmt.Sprintf("%s: probe %s", id, r.Probe))
 			for _, x := range r.Problems {
 				tail = append(tail, "  problem: "+x)
@@ -79,7 +92,7 @@ func cmdCheck(name string, args []string, env Env) int {
 				tail = append(tail, "  note: "+x)
 			}
 		} else {
-			r = check.DriftOf(env.Ctx, reg, p, id)
+			r = check.DriftOf(env.Ctx, reg, p, id, rec.Run)
 		}
 		if r.Bad() {
 			problems++
@@ -90,7 +103,7 @@ func cmdCheck(name string, args []string, env Env) int {
 		for _, c := range r.Copies {
 			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", id, c.Ref, c.Version, dash(c.FP), c.Status, c.Note)
 		}
-		ms.AddCredential(id, reg.Credentials[id], env.Now())
+		ms.AddCredential(id, reg.Credentials[id], rec, env.Now())
 		ms.AddCheck(r, env.Now())
 	}
 	tw.Flush()

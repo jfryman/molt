@@ -7,9 +7,11 @@ infrastructure still has to hold: provider tokens, GitLab tokens, cloud keys,
 generated passwords. It runs beside OpenBao/Vault and Atlantis, and it
 assumes rotations go wrong sometimes.
 
-> Status: **early.** `molt fingerprint`, `molt plan`, `molt drift` and
-> `molt verify` work. Rotating real credentials (`molt rotate`, `molt serve`) is not built
-> yet. See [lode/plans/README.md](lode/plans/README.md).
+> Status: **early.** molt can rotate a credential that a person makes at the
+> provider ([how to](lode/rotate-one-credential.md)): it tests the new value,
+> writes it, watches, and goes back if it fails. So far that has run only
+> against test servers. Provider APIs, consumers that need a reload and
+> `molt serve` are next: [lode/plans/README.md](lode/plans/README.md).
 
 ## Why
 
@@ -24,7 +26,7 @@ Rotating one token by hand usually means:
 molt turns that into a reviewed registry and a state machine:
 
 ```
-plan -> mint -> write (check-and-set) -> refresh consumers -> verify -> probe
+plan -> mint -> test -> write (check-and-set) -> refresh consumers -> verify -> probe
      -> keep -> disable old -> watch window -> approve -> delete old
              \-> probe fails: roll back to the previous version
 ```
@@ -56,12 +58,16 @@ pbpaste | molt fingerprint --stdin --registry examples/homelab/registry.yaml --p
 
 # What would rotate, and how (offline, reads only the registry).
 molt plan --registry examples/homelab/registry.yaml
+
+# Which copies differ, and does the live value work? (reads your store)
+molt verify --registry registry.yaml
 ```
 
 ## Docs
 
 | What | Where |
 |---|---|
+| **How to rotate one credential** | [lode/rotate-one-credential.md](lode/rotate-one-credential.md) |
 | Design overview and diagram | [lode/architecture.md](lode/architecture.md) |
 | Registry format | [lode/registry.md](lode/registry.md) |
 | Plugin interfaces | [lode/plugins.md](lode/plugins.md) |

@@ -31,6 +31,8 @@ const (
 	ExitRejected = 2
 	ExitNotYet   = 3
 	ExitProblem  = 4
+	ExitBusy     = 5
+	ExitBroken   = 6
 	ExitUsage    = 64
 )
 
@@ -47,7 +49,12 @@ Usage:
   molt plan --registry FILE [--now RFC3339]
   molt drift --registry FILE [--metrics-file FILE] [ID...]
   molt verify --registry FILE [--metrics-file FILE] [ID...]
-  molt rotate | serve    (not implemented yet)
+  molt rotate ID --registry FILE [--paste] [--discard-staged]
+  molt resume --registry FILE [ID...]
+  molt approve ID --registry FILE [--skip-watch]
+  molt rollback ID --registry FILE
+  molt status --registry FILE [--metrics-file FILE] [ID...]
+  molt serve    (not implemented yet)
   molt version
 
 fingerprint reads the value from stdin only (never argv), prints its
@@ -56,8 +63,19 @@ fingerprint, length and shape verdict, and never prints the value.
 drift reads every stored copy and names the ones that differ. verify does the
 same and also asks the provider whether the live value works. Both only read.
 
-Exit codes: 0 ok, 1 error or could not check, 2 value rejected, 3 not
-implemented, 4 drift or another problem found, 64 usage.
+rotate starts a run and takes it as far as it can go alone. When a person has to
+make the new credential, --paste reads it from stdin (hidden on a terminal).
+resume carries on: after a crash, when a watch window ends, or when you removed
+an old credential. approve allows removing the old credential after the watch
+window (--skip-watch: now, after a leak). rollback goes back to the old value
+while that is possible. status shows runs and the next step. These commands
+write one JSON line per step to --event-log FILE ("-" for stderr).
+
+MOLT_REGISTRY can name the registry file instead of --registry.
+
+Exit codes: 0 ok or waiting, 1 error or could not check, 2 value rejected, 3 not
+implemented, 4 a problem was found or the run did not succeed, 5 busy: another
+molt or an open run, 6 broken: a consumer may be down, 64 usage.
 `
 
 // Env is the process environment Run works against.
@@ -67,6 +85,10 @@ type Env struct {
 	Stderr io.Writer
 	Now    func() time.Time
 	Ctx    context.Context // cancelled on SIGINT/SIGTERM; default Background
+
+	// For tests: called at the engine's kill points, and the lock's lifetime.
+	hook    func(point string)
+	lockTTL time.Duration
 }
 
 // Run executes molt with args (without the program name) and returns the exit code.
@@ -88,7 +110,11 @@ func Run(args []string, env Env) int {
 		return cmdPlan(args[1:], env)
 	case "drift", "verify":
 		return cmdCheck(args[0], args[1:], env)
-	case "rotate", "serve", "approve":
+	case "rotate", "resume", "approve", "rollback":
+		return cmdRun(args[0], args[1:], env)
+	case "status":
+		return cmdStatus(args[1:], env)
+	case "serve":
 		fmt.Fprintf(env.Stderr, "molt %s: not implemented yet (see lode/plans/README.md)\n", args[0])
 		return ExitNotYet
 	case "version", "--version":
@@ -111,6 +137,9 @@ func parse(fs *flag.FlagSet, args []string, env Env) bool {
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(env.Stdout, usage)
 		return false
+	}
+	if f := fs.Lookup("registry"); f != nil && f.Value.String() == "" {
+		_ = f.Value.Set(os.Getenv("MOLT_REGISTRY"))
 	}
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "molt %s: bad arguments (not repeated here in case one is a secret); see molt help\n", fs.Name())
@@ -209,7 +238,30 @@ func cmdFingerprint(args []string, env Env) int {
 
 // readSecret reads from stdin. On a terminal it turns echo off and reads one
 // line; otherwise it reads everything (bounded).
+// A signal ends the wait, with the terminal as it was.
 func readSecret(env Env) ([]byte, error) {
+	type result struct {
+		b   []byte
+		err error
+	}
+	restore := func() {}
+	if f, ok := env.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		if st, err := term.GetState(int(f.Fd())); err == nil {
+			restore = func() { _ = term.Restore(int(f.Fd()), st) }
+		}
+	}
+	got := make(chan result, 1)
+	go func() { b, err := readStdin(env); got <- result{b, err} }()
+	select {
+	case r := <-got:
+		return r.b, r.err
+	case <-env.Ctx.Done():
+		restore()
+		return nil, errors.New("interrupted while waiting for the value")
+	}
+}
+
+func readStdin(env Env) ([]byte, error) {
 	if f, ok := env.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		fmt.Fprint(env.Stderr, "paste the value, then Enter (not echoed): ")
 		b, err := term.ReadPassword(int(f.Fd()))

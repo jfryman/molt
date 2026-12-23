@@ -100,6 +100,12 @@ it is and is picked up again.
 `done` means that the provider rejects the old value, where a probe exists.
 For a console-only provider molt waits after the approval until that is so.
 
+## D20. Going back by hand, and skipping the watch (2026-12-23)
+A probe sees one request, people see the rest: `molt rollback` works until the
+old credential is approved for removal. After a leak the watch window protects
+the wrong side, so `molt approve --skip-watch` ends it. Both are recorded in
+the run's events.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

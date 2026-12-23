@@ -26,6 +26,10 @@
   Run them with `export MOLT_TEST_BAO="$(scripts/get-openbao.sh)"`; without it
   they are skipped. In CI a skip is a failure (`MOLT_TEST_REQUIRE_BAO=1`).
   The version and its checksum are pinned in the script and in `baotest.Version`.
+- `internal/cli/rotate_test.go` runs molt as a real process with the policy from
+  the how-to page, and searches output, event log, traces, stored runs, metrics
+  and probe URLs for the test values (plain and base64). Change the page and
+  the test together.
 - A new side effect in the engine needs an `e.at("<state>:<what>")` kill point
   behind it; the kill test finds it by itself.
 - State-machine changes need a test that walks the full path and checks

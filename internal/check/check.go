@@ -10,6 +10,7 @@ import (
 
 	"github.com/jfryman/molt/internal/fingerprint"
 	"github.com/jfryman/molt/internal/registry"
+	"github.com/jfryman/molt/internal/rotation"
 	"github.com/jfryman/molt/internal/wire"
 	"github.com/jfryman/molt/plugin"
 )
@@ -21,7 +22,8 @@ type Status string
 // Unreadable means molt could not look.
 const (
 	OK         Status = "ok"
-	Unrecorded Status = "unrecorded" // copies agree, the registry has no fingerprint yet
+	Unrecorded Status = "unrecorded"      // copies agree, the registry has no fingerprint yet
+	Behind     Status = "registry-behind" // molt rotated it, the registry still has the old fingerprint
 	Drift      Status = "drift"
 	Missing    Status = "missing"
 	Malformed  Status = "malformed"
@@ -73,8 +75,9 @@ func (r Result) Unknown() bool {
 }
 
 // DriftOf reads every copy of a credential and compares fingerprints.
-func DriftOf(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id string) Result {
-	r, vals := read(ctx, reg, p, id)
+// last is the credential's last run, or nil.
+func DriftOf(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id string, last *rotation.Run) Result {
+	r, vals := read(ctx, reg, p, id, last)
 	wipe(vals)
 	return r
 }
@@ -85,7 +88,7 @@ func wipe(vals [][]byte) {
 	}
 }
 
-func read(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id string) (Result, [][]byte) {
+func read(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id string, last *rotation.Run) (Result, [][]byte) {
 	c := reg.Credentials[id]
 	res := Result{ID: id, Provider: c.Provider}
 	vals := make([][]byte, len(c.Copies))
@@ -118,14 +121,20 @@ func read(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id strin
 		}
 		res.Copies = append(res.Copies, out)
 	}
-	judge(res.Copies, c.Fingerprint, count, readable)
+	judge(res.Copies, c.Fingerprint, count, readable, last)
 	return res, vals
 }
 
 // judge decides what each readable copy should have been.
-func judge(copies []Copy, f registry.FingerprintSpec, count map[string]int, readable int) {
+func judge(copies []Copy, f registry.FingerprintSpec, count map[string]int, readable int, last *rotation.Run) {
 	want, why := f.Current, "the registry says "+f.Current
 	recorded := want != "" && want != "unknown" && want != "unreadable"
+	behind := false
+	if last != nil && last.NewFP != "" && last.State != rotation.RolledBack && !last.KeptAt.IsZero() && want != last.NewFP &&
+		(!recorded || want == last.OldFP) {
+		want, recorded, behind = last.NewFP, true, true
+		why = "molt rotated it to " + want + " on " + last.KeptAt.UTC().Format("2006-01-02")
+	}
 	if !recorded {
 		want, why = "", "copies disagree and there is no majority"
 		for fp, n := range count {
@@ -140,13 +149,15 @@ func judge(copies []Copy, f registry.FingerprintSpec, count map[string]int, read
 			continue
 		}
 		switch {
+		case c.FP == want && behind:
+			c.Status, c.Note = Behind, why+"; record that in the registry"
 		case c.FP == want && recorded:
 			c.Status = OK
 		case c.FP == want && len(count) == 1:
 			c.Status, c.Note = Unrecorded, "record this fingerprint in the registry"
 		case c.FP == want:
 			c.Status = OK
-		case c.FP == f.Previous:
+		case c.FP == f.Previous || behind && c.FP == last.OldFP:
 			c.Status, c.Note = Drift, "still has the previous value; "+why
 		case recorded && len(count) == 1 && readable > 1:
 			c.Status, c.Note = Drift, "every copy has this value, but "+why
@@ -158,8 +169,8 @@ func judge(copies []Copy, f registry.FingerprintSpec, count map[string]int, read
 
 // Verify is DriftOf plus: does the provider accept the live value, can the
 // probe say no, and does each path keep what a rollback needs.
-func Verify(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id string) Result {
-	r, vals := read(ctx, reg, p, id)
+func Verify(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id string, last *rotation.Run) Result {
+	r, vals := read(ctx, reg, p, id, last)
 	defer wipe(vals)
 	r.Verified, r.Probe = true, "none"
 	c := reg.Credentials[id]
@@ -230,10 +241,15 @@ func Verify(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id str
 	return r
 }
 
-// Age returns the time since the last recorded rotation.
-func Age(c *registry.Credential, now time.Time) (time.Duration, bool) {
-	if c.LastRotated == nil {
-		return 0, false
+// LastRotated is the later of what the registry and the last run say. The zero
+// time means never.
+func LastRotated(c *registry.Credential, last *rotation.Run) time.Time {
+	var t time.Time
+	if c.LastRotated != nil {
+		t = *c.LastRotated
 	}
-	return now.Sub(*c.LastRotated), true
+	if last != nil && last.State != rotation.RolledBack && last.KeptAt.After(t) {
+		t = last.KeptAt
+	}
+	return t
 }

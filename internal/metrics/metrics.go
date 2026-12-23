@@ -14,6 +14,8 @@ import (
 
 	"github.com/jfryman/molt/internal/check"
 	"github.com/jfryman/molt/internal/registry"
+	"github.com/jfryman/molt/internal/rotation"
+	"github.com/jfryman/molt/internal/runstate"
 )
 
 type family struct {
@@ -95,14 +97,26 @@ func b2f(b bool) float64 {
 	return 0
 }
 
-// AddCredential adds age, cadence and due time from the registry.
-func (s *Set) AddCredential(id string, c *registry.Credential, now time.Time) {
+// AddCredential adds age, cadence and due time, and what the stored runs say.
+func (s *Set) AddCredential(id string, c *registry.Credential, rec runstate.Record, now time.Time) {
 	l := []Label{{"credential", id}, {"provider", c.Provider}}
 	s.Add("molt_rotation_cadence_seconds", "gauge", "Configured time between rotations.", time.Duration(c.Cadence).Seconds(), l...)
-	if age, ok := check.Age(c, now); ok {
-		s.Add("molt_rotation_age_seconds", "gauge", "Time since the last rotation.", age.Seconds(), l...)
+	if t := check.LastRotated(c, rec.Run); !t.IsZero() {
+		s.Add("molt_rotation_age_seconds", "gauge", "Time since the last rotation.", now.Sub(t).Seconds(), l...)
 		s.Add("molt_rotation_due_timestamp_seconds", "gauge", "When the next rotation is due.",
-			float64(c.LastRotated.Add(time.Duration(c.Cadence)).Unix()), l...)
+			float64(t.Add(time.Duration(c.Cadence)).Unix()), l...)
+	}
+	cred := Label{"credential", id}
+	if rec.Run != nil {
+		s.Add("molt_rotation_state", "gauge", "1 for the state of the last run.", 1, cred, Label{"state", string(rec.Run.State)})
+	}
+	for _, o := range []rotation.State{rotation.Done, rotation.RolledBack, rotation.Hold, rotation.Broken, rotation.Failed} {
+		if rec.Run != nil {
+			s.Add("molt_rotation_runs_total", "counter", "Finished runs by outcome.", float64(rec.Totals[o]), cred, Label{"outcome", string(o)})
+		}
+	}
+	if !rec.LastSuccess.IsZero() {
+		s.Add("molt_rotation_last_success_timestamp_seconds", "gauge", "When a run last ended done.", float64(rec.LastSuccess.Unix()), cred)
 	}
 }
 

@@ -62,6 +62,8 @@ func TestRejects(t *testing.T) {
 		{"missing plugin config", "mount: secret, ", "", "config.mount: required"},
 		{"bad duration", "cadence: 30d", "cadence: soon", "bad duration"},
 		{"bad version", "version: 1", "version: 2", "version"},
+		{"state in no store", "version: 1", "version: 1\nstate: {store: t, path: molt}", `state.store: "t"`},
+		{"copy inside state", "version: 1", "version: 1\nstate: {store: s, path: a}", "molt's own"},
 		{"two_live widened", "type: manual,", "type: gitlab-pat, config: {url: u}, two_live: true,", "only false"},
 	}
 	for _, c := range cases {
