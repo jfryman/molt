@@ -53,7 +53,7 @@ func Build(reg *registry.Registry, ids []string) (*Plugins, error) {
 			return nil, err
 		}
 		for _, cs := range c.Consumers {
-			if cs.Type == "none" {
+			if cs.Type == none.Type {
 				p.Consumers[cs.Type] = none.Consumer{}
 			} else {
 				p.Skipped["consumer "+cs.Type] = errors.New("this consumer type is not built yet")
@@ -98,6 +98,14 @@ func (p *Plugins) provider(reg *registry.Registry, name string) error {
 	}
 	p.Providers[name] = m
 	return nil
+}
+
+// AddStore builds one more store, for molt's own state.
+func (p *Plugins) AddStore(reg *registry.Registry, name string) (*openbao.Store, error) {
+	if err := p.store(reg, name); err != nil {
+		return nil, err
+	}
+	return p.Stores[name].(*openbao.Store), nil
 }
 
 // Close gives back every login.

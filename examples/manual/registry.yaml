@@ -1,0 +1,38 @@
+# One credential that a person makes and removes at the provider. molt does
+# everything in between. Follow lode/rotate-one-credential.md with this file.
+# Every name, id and fingerprint here is made up. Never put a value in it.
+version: 1
+
+state:                            # molt's own path: runs, locks, the staged new value
+  store: main
+  path: molt
+
+stores:
+  main:
+    type: openbao-kv2
+    config:
+      address: https://bao.lab.example:8200
+      mount: secret
+      auth: approle
+      role_id: molt-status-page        # an identifier, not a secret
+      secret_id_file: /run/secrets/molt/secret-id
+
+providers:
+  status-page:
+    type: manual
+    shape: 'sp_[A-Za-z0-9]{32}'
+    watch_window: 7d
+    config:
+      probe_url: https://api.status.example/v1/me   # GET, Authorization: Bearer {value}
+
+credentials:
+  status-page-token:
+    provider: status-page
+    owner: team-web
+    cadence: 180d
+    auto: true
+    fingerprint: {kind: sha256, len: 12, current: unknown}
+    copies:
+      - {store: main, path: status-page/api, field: token}
+    consumers:
+      - type: none                     # its reader asks the store on every run

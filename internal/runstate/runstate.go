@@ -153,6 +153,9 @@ func (s *Store) Open(ctx context.Context, id string) (*Session, error) {
 // Context is cancelled when the lock is lost or the session is closed.
 func (x *Session) Context() context.Context { return x.ctx }
 
+// Record is what is stored now.
+func (x *Session) Record() Record { return x.rec }
+
 // Run is the stored run, or nil.
 func (x *Session) Run() *rotation.Run { return x.rec.Run }
 

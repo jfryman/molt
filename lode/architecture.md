@@ -167,6 +167,7 @@ read, and both name a copy as `store:path#field` with its version.
 | Status | Means |
 |---|---|
 | `ok` | has the fingerprint the registry records |
+| `registry-behind` | molt rotated it; the registry still has the old fingerprint |
 | `unrecorded` | copies agree, the registry has no fingerprint yet |
 | `drift` | another value; the note says if it is the previous one, or if every copy has it and the registry is behind |
 | `missing`, `malformed` | no such path or field; or not canonical, or the wrong shape |
@@ -181,8 +182,8 @@ value, the probe accepts a made-up one, or a path would lose the old version
 
 `molt drift` and `molt verify` write them with `--metrics-file FILE` (one
 rename, so a scraper never sees half a file), for node_exporter's textfile
-collector. `/metrics` comes with `molt serve`. `state`, `runs_total` and
-`last_success` come with run state.
+collector; `molt status --metrics-file` writes the ones about runs without
+reading a copy. `/metrics` comes with `molt serve`.
 
 | Metric | Labels | Meaning |
 |---|---|---|
@@ -238,9 +239,9 @@ pushgateway and no `last_over_time` workarounds.
 1. **Registry history.** Each rotation updates `fingerprint.current`,
    `previous` and `last_rotated` for that credential, so `git log -p` shows who
    rotated what, when, from which fingerprint to which.
-2. **Event log.** Every transition is a JSON line (credential, from, to, note,
-   fingerprints, versions); no values. Shipped to stdout for the log stack and
-   kept with the run record.
+2. **Event log.** Every transition is a JSON line (credential, run id, from,
+   to, note, fingerprints, trace id); no values. `--event-log FILE`, or `-` for
+   stderr. The stored run keeps the events of the last run only, so ship the log.
 3. **Store audit.** Every read and write is attributable to molt's narrow
    store identity in the store's audit device.
 
@@ -251,7 +252,11 @@ pushgateway and no `last_over_time` workarounds.
 | `molt fingerprint --stdin` | compare, triage leaks; no store access needed |
 | `molt plan` | offline dry run from the registry |
 | `molt drift` / `verify` | read-only: fingerprints of every copy vs the registry; `verify` also probes |
-| `molt rotate <id> [--paste]` | one run from a laptop or a CronJob (planned) |
+| `molt rotate <id> [--paste]` | start a run and take it as far as it goes alone |
+| `molt resume [<id>...]` | carry on: after a crash, when a watch window ends, after a person removed the old credential. Without ids: every open run, so a timer can call it |
+| `molt approve <id> [--skip-watch]` | allow removing the old credential, after the window or (a leak) at once |
+| `molt rollback <id>` | a person goes back to the old value, until the approval |
+| `molt status [<id>...]` | runs, events, next step, metrics |
 | `molt serve` | scheduler + `/metrics` + `/healthz` + approve/paste endpoints (planned) |
 
 ## Least privilege

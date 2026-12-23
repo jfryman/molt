@@ -4,6 +4,8 @@
 # Every hostname, path, id and fingerprint here is made up.
 version: 1
 
+state: {store: core, path: molt}  # runs, locks and staged values; only molt reads it
+
 stores:
   core:
     type: openbao-kv2

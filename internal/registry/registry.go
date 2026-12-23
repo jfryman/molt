@@ -30,7 +30,15 @@ type Registry struct {
 	Stores      map[string]*Store      `yaml:"stores"`
 	Providers   map[string]*Provider   `yaml:"providers"`
 	Notifiers   map[string]*Notifier   `yaml:"notifiers"`
+	State       *State                 `yaml:"state"`
 	Credentials map[string]*Credential `yaml:"credentials"`
+}
+
+// State says where molt keeps its runs: a path in one of the stores that only
+// molt uses. Rotating needs it, reading does not.
+type State struct {
+	Store string `yaml:"store"`
+	Path  string `yaml:"path"`
 }
 
 // Store is a named secret store instance.
@@ -200,6 +208,14 @@ func (r *Registry) Validate() error {
 	if len(r.Credentials) == 0 {
 		add("credentials: empty")
 	}
+	if st := r.State; st != nil {
+		if _, ok := r.Stores[st.Store]; !ok {
+			add("state.store: %q is not defined under stores", st.Store)
+		}
+		if st.Path == "" || strings.Trim(st.Path, "/") != st.Path {
+			add("state.path: required, without a slash at either end")
+		}
+	}
 	for _, id := range sortedKeys(r.Credentials) {
 		r.validateCredential(add, id, r.Credentials[id])
 	}
@@ -282,6 +298,9 @@ func (r *Registry) validateCredential(add func(string, ...any), id string, c *Cr
 			add("%s.copies[%d]: duplicate", w, i)
 		}
 		seen[cp] = true
+		if st := r.State; st != nil && cp.Store == st.Store && strings.HasPrefix(cp.Path+"/", st.Path+"/") {
+			add("%s.copies[%d]: inside state.path, which is molt's own", w, i)
+		}
 	}
 	for i, cs := range c.Consumers {
 		checkPlugin(add, fmt.Sprintf("%s.consumers[%d]", w, i), plugin.KindConsumer, cs.Type, cs.Config)
