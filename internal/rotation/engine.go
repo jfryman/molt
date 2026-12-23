@@ -373,6 +373,26 @@ func (r *Run) pathOf(cp registry.Copy) *PathRun {
 	return nil
 }
 
+// retireNew removes the credential this run made, once nobody has it: a live
+// credential that no registry knows is worse than none. It never decides how
+// the run ends.
+func (e *Engine) retireNew(ctx context.Context, r *Run, c *registry.Credential, caps plugin.Capabilities, prov plugin.Provider) string {
+	if !caps.Mint || !caps.TwoLive || r.NewProviderID == "" {
+		return ""
+	}
+	err := errors.New("the provider has no way to delete it")
+	if caps.Delete {
+		if err = e.held(); err == nil {
+			err = prov.Delete(ctx, credRef(r.CredentialID, c, r.NewProviderID), r.NewProviderID)
+		}
+	}
+	if err != nil {
+		e.notify(ctx, r, plugin.Warning, fmt.Sprintf("the new credential (%s) is not in use, but still exists: %v", r.NewProviderID, err), "delete it at the provider")
+		return "; the new one still exists as " + r.NewProviderID
+	}
+	return "; the new one is deleted again"
+}
+
 func credRef(id string, c *registry.Credential, providerID string) plugin.CredentialRef {
 	return plugin.CredentialRef{ID: id, ProviderID: providerID, Config: c.Config}
 }
@@ -702,6 +722,8 @@ func (e *Engine) plan(ctx context.Context, r *Run, c *registry.Credential, pr *r
 		return e.hold(ctx, r, `no consumers registered: list who reads this credential, or "none" if they read the store every time`)
 	}
 	r.OldFP, r.Paths = "", groupPaths(c)
+	var old []byte
+	defer func() { clear(old) }()
 	for _, cp := range c.Copies {
 		s, err := e.Stores[cp.Store].Read(ctx, ref(cp))
 		if err != nil {
@@ -716,7 +738,7 @@ func (e *Engine) plan(ctx context.Context, r *Run, c *registry.Credential, pr *r
 			return e.fail(ctx, r, err.Error())
 		}
 		if r.OldFP == "" {
-			r.OldFP = f
+			r.OldFP, old = f, canon
 		} else if f != r.OldFP {
 			return e.hold(ctx, r, fmt.Sprintf("drift: %s has %s, %s has %s", ref(cp), f, ref(c.Copies[0]), r.OldFP))
 		}
@@ -744,7 +766,23 @@ func (e *Engine) plan(ctx context.Context, r *Run, c *registry.Credential, pr *r
 			return e.fail(ctx, r, "probe check: "+err.Error())
 		}
 	}
-	return e.move(r, Mint, "fingerprints agree: "+r.OldFP)
+	note := "fingerprints agree: " + r.OldFP
+	if who, ok := prov.(plugin.Identifier); ok {
+		id, err := who.Identify(ctx, credRef(r.CredentialID, c, c.ProviderID), old)
+		switch {
+		case errors.Is(err, plugin.ErrRejected):
+			note += "; the provider already rejects the old value"
+			id = "" // nothing left to delete, and an unchecked id could be another one's
+		case err != nil && noAnswer(err):
+			return e.fail(ctx, r, "asking the provider which credential this is: "+err.Error())
+		case err != nil:
+			return e.fail(ctx, r, "the provider cannot say which credential this is: "+err.Error())
+		case c.ProviderID != "" && c.ProviderID != id:
+			return e.hold(ctx, r, fmt.Sprintf("the stored value is credential %s at the provider, the registry says provider_id %s", id, c.ProviderID))
+		}
+		r.OldProviderID = id
+	}
+	return e.move(r, Mint, note)
 }
 
 func (e *Engine) mint(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) error {
@@ -783,7 +821,9 @@ func (e *Engine) mint(ctx context.Context, r *Run, c *registry.Credential, prov 
 	if err := e.held(); err != nil {
 		return err
 	}
-	m, err := prov.Mint(ctx, credRef(r.CredentialID, c, r.OldProviderID))
+	cr := credRef(r.CredentialID, c, r.OldProviderID)
+	cr.RunID = r.ID
+	m, err := prov.Mint(ctx, cr)
 	if err != nil {
 		if noAnswer(err) {
 			return fmt.Errorf("mint: %w", err)
@@ -865,6 +905,15 @@ func (e *Engine) write(ctx context.Context, r *Run, caps plugin.Capabilities) er
 	stop := func(to State, why string) error {
 		if wrote() {
 			return e.goBack(ctx, r, caps, why)
+		}
+		for i := range r.Paths {
+			has, _, err := e.settle(ctx, r, &r.Paths[i])
+			if err != nil && noAnswer(err) {
+				return fmt.Errorf("%s; and looking at %s: %w", why, &r.Paths[i], err)
+			}
+			if err == nil && has == holdsNew {
+				return e.goBack(ctx, r, caps, why)
+			}
 		}
 		return e.giveUp(ctx, r, caps, to, why)
 	}
@@ -952,7 +1001,9 @@ func (e *Engine) deleteOld(ctx context.Context, r *Run, c *registry.Credential, 
 		return e.hold(ctx, r, why)
 	}
 	did := "removing the old credential is a human step"
-	if caps.Delete {
+	if caps.Delete && r.OldProviderID == "" {
+		did = "molt does not know the old credential's id, so it did not delete it"
+	} else if caps.Delete {
 		if err := e.held(); err != nil {
 			return err
 		}
@@ -1016,6 +1067,26 @@ func (e *Engine) refreshAll(ctx context.Context, c *registry.Credential) error {
 	return nil
 }
 
+// settle is look, once no write of this run can still arrive. A path that was
+// never written, as far as we know, may be the target of a write that got no
+// answer and is still on its way. Writing the old value once more moves the
+// version on, and then such a write is refused.
+func (e *Engine) settle(ctx context.Context, r *Run, p *PathRun) (content, int, error) {
+	has, version, err := e.look(ctx, r, p)
+	if err != nil || has != holdsOld || version != p.OldVersion {
+		return has, version, err
+	}
+	_, err = e.Stores[p.Store].Rollback(ctx, p.Path, p.Fields, p.OldVersion, version)
+	switch {
+	case errors.Is(err, plugin.ErrDenied):
+		return has, version, nil // the other one would be refused as well
+	case errors.Is(err, plugin.ErrCASConflict):
+		return e.look(ctx, r, p) // it just arrived
+	}
+	e.at("settle:" + p.Path)
+	return has, version, err
+}
+
 // rollback puts the old value back wherever this run's value is. A path that
 // holds something else was written by someone else and is left alone.
 func (e *Engine) rollback(ctx context.Context, r *Run, c *registry.Credential, caps plugin.Capabilities, prov plugin.Provider) error {
@@ -1025,19 +1096,7 @@ func (e *Engine) rollback(ctx context.Context, r *Run, c *registry.Credential, c
 		if err := e.held(); err != nil {
 			return err
 		}
-		has, version, err := e.look(ctx, r, p)
-		if err == nil && has == holdsOld && version == p.OldVersion {
-			// Never written, as far as we know. A write that got no answer may
-			// still be on its way, so move the version on: then it is refused.
-			_, err = e.Stores[p.Store].Rollback(ctx, p.Path, p.Fields, p.OldVersion, version)
-			switch {
-			case errors.Is(err, plugin.ErrDenied):
-				err = nil // it would be refused as well
-			case errors.Is(err, plugin.ErrCASConflict):
-				has, version, err = e.look(ctx, r, p) // here it is
-			}
-			e.at(fmt.Sprintf("rollback:fence%d", i))
-		}
+		has, version, err := e.settle(ctx, r, p)
 		if err == nil && has == holdsNew {
 			_, err = e.Stores[p.Store].Rollback(ctx, p.Path, p.Fields, p.OldVersion, version)
 			if errors.Is(err, plugin.ErrCASConflict) {
@@ -1081,19 +1140,20 @@ func (e *Engine) rollback(ctx context.Context, r *Run, c *registry.Credential, c
 			}
 		}
 	}
+	gone := e.retireNew(ctx, r, c, caps, prov)
 	if len(foreign) > 0 {
 		return e.hold(ctx, r, "someone else wrote "+strings.Join(foreign, ", ")+" during the run: left as it is; the other copies have the old value again")
 	}
 	if r.Conflict {
 		e.notify(ctx, r, plugin.Warning, "someone else wrote a copy during the run; the old value is back everywhere", "")
-		return e.move(r, Hold, "restored after check-and-set conflict")
+		return e.move(r, Hold, "restored after check-and-set conflict"+gone)
 	}
 	works := "and works"
 	if !caps.Probe {
 		works = "(not tested: no probe)"
 	}
 	e.notify(ctx, r, plugin.Warning, "the old value is back in every copy "+works+". Reason: "+r.Reason, "review before the next rotation")
-	return e.move(r, RolledBack, "previous version restored "+works)
+	return e.move(r, RolledBack, "previous version restored "+works+gone)
 }
 
 // calledOff ends a run on request, before anything was written.
@@ -1112,8 +1172,8 @@ func (e *Engine) calledOff(ctx context.Context, r *Run, c *registry.Credential, 
 			return fmt.Errorf("probing the old value: %w", err)
 		}
 	}
-	r.Reason = why
-	return e.move(r, Failed, why)
+	r.Reason = why + e.retireNew(ctx, r, c, caps, prov)
+	return e.move(r, Failed, r.Reason)
 }
 
 func (e *Engine) hold(ctx context.Context, r *Run, why string) error {
@@ -1140,7 +1200,10 @@ func (e *Engine) giveUp(ctx context.Context, r *Run, caps plugin.Capabilities, t
 	switch {
 	case !caps.TwoLive:
 		return e.broken(ctx, r, why+"; the old credential is probably revoked already (not two_live)")
-	case to == Hold:
+	}
+	c := e.Registry.Credentials[r.CredentialID]
+	why += e.retireNew(ctx, r, c, caps, e.Providers[c.Provider])
+	if to == Hold {
 		return e.hold(ctx, r, why)
 	}
 	return e.fail(ctx, r, why)

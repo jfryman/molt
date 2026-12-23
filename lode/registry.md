@@ -38,12 +38,12 @@ fingerprints, never values**. Decoding is strict: an unknown key (for example
 | `auto` | `false` = report only (age, drift) |
 | `restricted` | never automatic; `auto: true` is refused |
 | `entropy` | `high` (default) or `low`; low requires `hmac` fingerprints |
-| `provider_id` | provider's non-secret id for the current credential |
+| `provider_id` | provider's non-secret id for the current credential. Where the provider can tell (GitLab), molt checks it, and finds it out when it is missing |
 | `last_rotated` | RFC 3339; molt updates it with the fingerprints |
 | `fingerprint` | `kind` (sha256, hmac, pubkey), `len`, `current`, `previous`; `keyed_by`: the store whose transit key computes an hmac (needed only when several stores have an `hmac_key`) |
 | `copies[]` | `{store, path, field}`: every place the value lives |
 | `consumers[]` | `{type, config}`: every reader and how it refreshes |
-| `config` | provider-specific, non-secret |
+| `config` | provider-specific, non-secret; some providers require keys ([plugins.md](plugins.md)) |
 
 `current`/`previous` may be `unknown` or `unreadable` until the drift check fills them.
 

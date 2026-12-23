@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jfryman/molt/internal/baotest"
+	"github.com/jfryman/molt/internal/gitlabtest"
 )
 
 // These tests run molt as a real process against a real OpenBao dev server and
@@ -32,7 +33,10 @@ const (
 	theirsVal = "demo_t_THEIRSTHEIRSTHEIRSTHEIRS"
 )
 
-const testLockTTL = 1200 * time.Millisecond
+const (
+	testLockTTL = 1200 * time.Millisecond
+	sigcont     = syscall.SIGCONT
+)
 
 // TestMain lets the test binary be molt itself, with a hook that kills it.
 func TestMain(m *testing.M) {
@@ -57,6 +61,7 @@ type lab struct {
 	t        *testing.T
 	srv      *baotest.Server
 	api      *api
+	gl       *gitlabtest.Server // instead of api, in gitlab_test.go
 	reg      string
 	log      string
 	ttl      time.Duration
@@ -140,7 +145,7 @@ func (l *lab) command(stdin, killAt string, args ...string) (*exec.Cmd, *bytes.B
 		l.noValue("process arguments", a)
 	}
 	cmd := exec.Command(self, args...)
-	cmd.Env = []string{"MOLT_TEST_BE_MOLT=1", "MOLT_TEST_KILL_AT=" + killAt, "MOLT_TEST_LOCK_TTL=" + l.ttl.String(),
+	cmd.Env = []string{"MOLT_TEST_BE_MOLT=1", "MOLT_TEST_KILL_AT=" + killAt, "MOLT_TEST_LOCK_TTL=" + l.ttl.String(), "ISSUER=" + l.issuer(),
 		"OTEL_EXPORTER_OTLP_ENDPOINT=" + l.otel.URL, "HOME=" + l.t.TempDir()}
 	cmd.Stdin = strings.NewReader(stdin)
 	out := &bytes.Buffer{}
@@ -162,7 +167,11 @@ func (l *lab) molt(stdin string, wantCode int, want string, args ...string) stri
 
 func (l *lab) noValue(where, s string) {
 	l.t.Helper()
-	for _, v := range []string{oldVal, newVal, theirsVal} {
+	values := []string{oldVal, newVal, theirsVal}
+	if l.gl != nil {
+		values = append(values, l.gl.Values()...)
+	}
+	for _, v := range values {
 		// the middle of the value, and the middle of its base64 at any offset
 		words := []string{v[8:20]}
 		for off := 0; off < 3; off++ {
@@ -202,6 +211,18 @@ func (l *lab) checkNoLeaks() {
 	for _, r := range l.api.requests() {
 		l.noValue("a probe URL", r)
 	}
+	if l.gl != nil {
+		for _, r := range l.gl.Requests() {
+			l.noValue("a GitLab URL", r)
+		}
+	}
+}
+
+func (l *lab) issuer() string {
+	if l.gl == nil {
+		return ""
+	}
+	return l.gl.Admin
 }
 
 func (a *api) requests() []string {

@@ -283,3 +283,63 @@ func TestCloseDuringARenewalGivesTheLockBack(t *testing.T) {
 	}
 	y.Close()
 }
+
+// A process that slept while it staged a value takes it away again.
+func TestStageAfterTheLockWasLost(t *testing.T) {
+	kv := docs(t)
+	var mu sync.Mutex
+	slept := time.Duration(0)
+	s := &Store{Docs: kv, Base: "molt", Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return time.Now().Round(0).Add(slept) }}
+	ctx := context.Background()
+	takeOver := func() {
+		mu.Lock()
+		slept += 5 * time.Minute
+		mu.Unlock()
+		y, err := s.Open(ctx, "c")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		y.Close()
+	}
+	gone := func() {
+		t.Helper()
+		var d stagedDoc
+		if _, err := kv.GetDoc(ctx, "molt/staged/c", &d); !errors.Is(err, plugin.ErrNotFound) {
+			t.Fatalf("a value is left: %v", err)
+		}
+	}
+
+	x, err := s.Open(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	takeOver()
+	if err := x.Stage(ctx, "1", []byte(newVal), ""); !errors.Is(err, ErrLost) {
+		t.Fatalf("slept before: %v", err)
+	}
+	gone()
+	x.Close()
+
+	if x, err = (&Store{Docs: afterPut{kv, takeOver}, Base: s.Base, Now: s.Now}).Open(ctx, "c"); err != nil {
+		t.Fatal(err)
+	}
+	defer x.Close()
+	if err := x.Stage(ctx, "1", []byte(newVal), ""); !errors.Is(err, ErrLost) {
+		t.Fatalf("slept in the middle: %v", err)
+	}
+	gone()
+}
+
+type afterPut struct {
+	Docs
+	do func()
+}
+
+func (a afterPut) PutDoc(ctx context.Context, p string, d any, cas int) (int, error) {
+	v, err := a.Docs.PutDoc(ctx, p, d, cas)
+	if strings.Contains(p, "/staged/") {
+		a.do()
+	}
+	return v, err
+}

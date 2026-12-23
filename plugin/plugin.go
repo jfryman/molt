@@ -102,6 +102,9 @@ type CredentialRef struct {
 	ID         string
 	ProviderID string
 	Config     map[string]string
+	// RunID names the rotation, for Mint: it is called again with the same
+	// RunID when the first answer got lost.
+	RunID string
 }
 
 // Minted is a newly issued credential.
@@ -128,10 +131,13 @@ type Capabilities struct {
 // project access tokens, and "manual".
 type Provider interface {
 	Capabilities() Capabilities
+	// Mint makes a new credential. When it is called again for the same run,
+	// it removes what the first call left behind, if it can tell.
 	Mint(ctx context.Context, cred CredentialRef) (Minted, error)
 	// Probe checks the value works, with no side effects. It returns
 	// ErrRejected only when the provider clearly refused the value.
 	Probe(ctx context.Context, cred CredentialRef, value []byte) error
+	// Disable and Delete may be called twice for the same id.
 	Disable(ctx context.Context, cred CredentialRef, providerID string) error
 	Delete(ctx context.Context, cred CredentialRef, providerID string) error
 	// LastUsed reports when the provider last saw the credential, if it knows.
@@ -142,6 +148,12 @@ type Provider interface {
 // proves that the probe can say no.
 type ProbeChecker interface {
 	CheckProbe(ctx context.Context, cred CredentialRef) error
+}
+
+// Identifier is optional: a provider that can tell which credential a value is.
+// molt then never deletes by an id that somebody mistyped.
+type Identifier interface {
+	Identify(ctx context.Context, cred CredentialRef, value []byte) (providerID string, err error)
 }
 
 // ConsumerRef names one consumer and its plugin configuration.

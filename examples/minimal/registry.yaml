@@ -15,10 +15,11 @@ stores:
 providers:
   gitlab:
     type: gitlab-pat
-    shape: 'glpat-[A-Za-z0-9_-]{20,}'
+    shape: 'glpat-[A-Za-z0-9_-]{20,}(\.[0-9a-z]{2}\.[0-9a-z]{9})?'
     watch_window: 7d
     config:
       url: https://gitlab.example.com
+      issuer_token_env: GITLAB_ISSUER_TOKEN   # who may create and revoke tokens
 
 credentials:
   ci-bot-token:
@@ -27,6 +28,7 @@ credentials:
     description: token the CI bot uses to open merge requests
     cadence: 90d
     auto: true
+    config: {user_id: "55", name: ci-bot, scopes: "api"}
     provider_id: "1234"          # the provider's own (non-secret) token id
     last_rotated: 2026-10-01T00:00:00Z
     fingerprint:

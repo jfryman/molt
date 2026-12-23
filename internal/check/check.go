@@ -216,6 +216,20 @@ func Verify(ctx context.Context, reg *registry.Registry, p *wire.Plugins, id str
 			return r
 		}
 	}
+	if who, ok := prov.(plugin.Identifier); ok {
+		for i, v := range vals {
+			if v == nil {
+				continue
+			}
+			id, err := who.Identify(ctx, cred, v)
+			if err == nil && c.ProviderID == "" {
+				r.Notes = append(r.Notes, fmt.Sprintf("the value in %s is credential %s at the provider: record it as provider_id", r.Copies[i].Ref, id))
+			} else if err == nil && id != c.ProviderID && r.Copies[i].Status != Behind {
+				r.Problems = append(r.Problems, fmt.Sprintf("the value in %s is credential %s at the provider, the registry says provider_id %s", r.Copies[i].Ref, id, c.ProviderID))
+			}
+			break // the copies are compared with each other above
+		}
+	}
 	tried := map[string]bool{}
 	for i, v := range vals {
 		if v == nil || tried[r.Copies[i].FP] {

@@ -10,6 +10,7 @@ import (
 	"github.com/jfryman/molt/internal/registry"
 	"github.com/jfryman/molt/plugin"
 	"github.com/jfryman/molt/plugin/consumer/none"
+	"github.com/jfryman/molt/plugin/provider/gitlab"
 	"github.com/jfryman/molt/plugin/provider/manual"
 	"github.com/jfryman/molt/plugin/store/openbao"
 )
@@ -88,11 +89,17 @@ func (p *Plugins) provider(reg *registry.Registry, name string) error {
 		return nil
 	}
 	cfg := reg.Providers[name]
-	if cfg.Type != manual.Type {
+	var m plugin.Provider
+	var err error
+	switch cfg.Type {
+	case manual.Type:
+		m, err = manual.New(cfg.Config)
+	case gitlab.TypePAT, gitlab.TypeProject:
+		m, err = gitlab.New(cfg.Type, cfg.Config)
+	default:
 		p.Skipped["provider "+name] = fmt.Errorf("provider type %q is not built yet", cfg.Type)
 		return nil
 	}
-	m, err := manual.New(cfg.Config)
 	if err != nil {
 		return fmt.Errorf("providers.%s: %w", name, err)
 	}

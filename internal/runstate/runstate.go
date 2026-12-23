@@ -323,6 +323,11 @@ func (x *Session) Save(ctx context.Context, r *rotation.Run) error {
 // Stage implements rotation.Persister.
 func (x *Session) Stage(ctx context.Context, runID string, value []byte, providerID string) error {
 	want := stagedDoc{RunID: runID, Value: string(value), ProviderID: providerID}
+	// This may be the first thing a process does after a long sleep, and here
+	// the version check would not stop it: it reads the version itself.
+	if err := x.Held(); err != nil {
+		return err
+	}
 	var cur stagedDoc
 	v, err := x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &cur)
 	switch {
@@ -352,6 +357,12 @@ func (x *Session) Stage(ctx context.Context, runID string, value []byte, provide
 	}
 	if cur != want {
 		return errors.Join(errors.New("the staged value did not read back"), perr)
+	}
+	if err := x.Held(); err != nil {
+		// It fell asleep in between. Take the value away again.
+		cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer stop()
+		return errors.Join(err, x.s.Docs.DestroyDoc(cctx, x.s.stagedPath(x.id), v+1))
 	}
 	return nil
 }

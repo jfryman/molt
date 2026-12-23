@@ -100,7 +100,7 @@ version: 1
 stores:
   main: {type: openbao-kv2, config: {address: %q, mount: secret, auth: token, token_env: T}}
 providers:
-  p: {type: %s, shape: 'demo_t_[A-Z]{20,40}', watch_window: 1d, config: {url: "https://x.example"}}
+  p: {type: %s, two_live: %v, shape: 'demo_t_[A-Z]{20,40}', watch_window: 1d, config: {url: "https://x.example"}}
 credentials:
   tok:
     provider: p
@@ -108,13 +108,14 @@ credentials:
     cadence: 30d
     auto: true
     provider_id: id-old
+    config: {user_id: "7", name: bot, scopes: api}
     fingerprint: {kind: sha256, current: %s}
     copies:
-      - {store: main, path: %[4]s/a, field: token}
-      - {store: main, path: %[4]s/a, field: again}
-      - {store: main, path: %[4]s/b, field: token}
+      - {store: main, path: %[5]s/a, field: token}
+      - {store: main, path: %[5]s/a, field: again}
+      - {store: main, path: %[5]s/b, field: token}
     consumers: [{type: none}]
-`, srv.Addr, provider, fp12(oldVal), name)
+`, srv.Addr, provider, !prov.revokeOld, fp12(oldVal), name)
 	reg, err := registry.Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +261,8 @@ func TestKilledAtEveryPoint(t *testing.T) {
 	}{
 		{"pasted", "dnsimple", func() *issuer { return &issuer{} }, rotation.Done, nil},
 		{"stops-working", "dnsimple", func() *issuer { return &issuer{dieInUse: true} }, rotation.RolledBack, nil},
-		{"minted", "gitlab-pat", func() *issuer { return &issuer{revokeOld: true} }, rotation.Done, map[string]bool{"mint:answered": true}},
+		{"minted", "gitlab-pat", func() *issuer { return &issuer{} }, rotation.Done, nil},
+		{"minted-old-dies", "gitlab-pat", func() *issuer { return &issuer{revokeOld: true} }, rotation.Done, map[string]bool{"mint:answered": true}},
 	} {
 		dry := newWorld(t, srv, kv, "dry/"+sc.name, sc.provider, sc.prov())
 		end, _ := dry.session()
