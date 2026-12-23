@@ -344,6 +344,32 @@ func TestLeakedCredentialSkipsTheWatch(t *testing.T) {
 	l.molt("", ExitOK, "bot: done", "resume", "bot")
 }
 
+// Some providers allow one value at a time: making the new one kills the old.
+func TestOldDiesWhenTheNewOneIsMade(t *testing.T) {
+	l := newLab(t, "1d")
+	b, _ := os.ReadFile(l.reg)
+	b = bytes.Replace(b, []byte("    watch_window: 1d\n"), []byte("    watch_window: 1d\n    two_live: false\n"), 1)
+	if err := os.WriteFile(l.reg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.molt("", ExitOK, "await_human", "rotate", "bot")
+	l.api.set(oldVal, false)
+	l.api.set(newVal, true)
+	l.molt(newVal, ExitOK, "bot: watch", "rotate", "bot", "--paste")
+	l.molt("", ExitOK, "the old credential is dead", "approve", "bot", "--skip-watch")
+	l.wantInUse(newVal)
+
+	// And when the new one fails in use, there is no way back: say so loudly.
+	b = bytes.Replace(b, []byte("current: "+want12(oldVal)), []byte("current: "+want12(newVal)), 1)
+	if err := os.WriteFile(l.reg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.api.set(theirsVal, true)
+	l.api.dieAfter(theirsVal, 1)
+	l.molt(theirsVal, ExitBroken, "no way back", "rotate", "bot", "--paste")
+	l.molt("", ExitProblem, "--discard-staged", "rotate", "bot")
+}
+
 func TestTwoAtOnceOneIsRefused(t *testing.T) {
 	l := newLab(t, "1d")
 	l.api.set(newVal, true)

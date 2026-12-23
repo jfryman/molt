@@ -17,13 +17,28 @@ the old value, and breaks when the old credential goes. This is the step that
 goes wrong in practice; the store's audit log shows who reads a path.
 
 **Write the registry entry.** `copies`: every `store`, `path`, `field`.
-`consumers`: every reader. Only `type: none` works today, which means "asks the
-store every time". A reader that loads the value once at start needs a restart
-that molt cannot do yet, so do not use molt for it yet. Set `auto: true`.
+`consumers`: every reader. Only `type: none` works today: molt does nothing for
+it. That fits a reader that asks the store every time. It also fits one that
+refreshes by itself well inside the watch window (External Secrets with a
+`refreshInterval` of an hour), because until then it uses the old value, which
+still works. A reader that loads the value once at start needs a restart that
+molt cannot do yet. Set `auto: true`.
+
+**Not for these yet:**
+- a credential of two parts that change together (key id + key): molt writes one
+  value to all its copies;
+- a value that Terraform or another tool writes: that tool would put its own
+  back. Rotate it there.
 
 **Give it a probe** (`probe_url`, see [plugins.md](plugins.md)): a harmless
 request that works only with a valid value. Without one, molt cannot tell a good
-value from a bad one and cannot roll back by itself.
+value from a bad one and cannot roll back by itself. If the provider can say
+whose value it is, set `probe_expect` too.
+
+**Can two values work at once?** If making a new one kills the old one (one
+token per user), set `two_live: false` on the provider. Then there is no way
+back: readers fail from the moment you make the new one until they have it, and
+a new value that fails ends `broken`.
 
 **Give molt a narrow policy.** One `data` and one `metadata` line per path of
 this credential, and the four state paths:
@@ -54,7 +69,8 @@ into the registry as `current`.
 
 ## 2. Rotate
 
-1. At the provider, create a new credential with the same rights. **Keep the old one.**
+1. At the provider, create a new credential with the same rights. **Keep the old one**
+   (with `two_live: false` it stops now, so go on at once).
 2. Hand it to molt. It asks for the value and does not show it:
 
    ```sh

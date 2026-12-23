@@ -33,7 +33,7 @@ const placeholder = "{value}"
 
 var configKeys = map[string]bool{
 	"probe_url": true, "probe_method": true, "probe_header": true, "probe_basic_user": true,
-	"probe_body": true, "probe_content_type": true, "probe_ok": true, "probe_rejected": true,
+	"probe_body": true, "probe_content_type": true, "probe_ok": true, "probe_rejected": true, "probe_expect": true,
 	"probe_ca_file": true, "probe_allow_plaintext": true,
 }
 
@@ -56,6 +56,7 @@ type httpProbe struct {
 	basicUser    string
 	body, ctype  string
 	ok, rejected map[int]bool
+	expect       string // the answer must hold this text
 }
 
 // New builds the provider from a registry entry's config.
@@ -98,7 +99,7 @@ func newProbe(cfg map[string]string) (*httpProbe, error) {
 		return nil, errors.New(`probe_url: plain http is only allowed to this machine (or set probe_allow_plaintext: "true")`)
 	}
 	h := &httpProbe{url: u.String(), method: strings.ToUpper(cfg["probe_method"]), basicUser: cfg["probe_basic_user"],
-		body: cfg["probe_body"], ctype: cfg["probe_content_type"]}
+		expect: cfg["probe_expect"], body: cfg["probe_body"], ctype: cfg["probe_content_type"]}
 	if h.method == "" {
 		h.method = http.MethodGet
 		if h.body != "" {
@@ -196,9 +197,19 @@ func (h *httpProbe) try(ctx context.Context, value string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", plugin.ErrUnavailable, err) // names the URL, which never holds the value
 	}
-	resp.Body.Close() // the body is not read: some servers repeat what they were sent
+	defer resp.Body.Close()
 	switch {
+	case h.ok[resp.StatusCode] && h.expect == "":
+		return nil
 	case h.ok[resp.StatusCode]:
+		// The body is only compared, never shown: some servers repeat what they were sent.
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return fmt.Errorf("%w: reading the answer failed", plugin.ErrUnavailable)
+		}
+		if !strings.Contains(string(b), h.expect) {
+			return fmt.Errorf("the value works, but the answer lacks probe_expect (does it belong to another account?): %w", plugin.ErrRejected)
+		}
 		return nil
 	case h.rejected[resp.StatusCode]:
 		return fmt.Errorf("HTTP %d: %w", resp.StatusCode, plugin.ErrRejected)

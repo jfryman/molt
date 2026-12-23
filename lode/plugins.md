@@ -92,11 +92,13 @@ for a paste on stdin (`molt rotate <id> --paste`, never argv, no echo).
 | `probe_body`, `probe_content_type` | body with `{value}`, escaped for JSON (default) or a form |
 | `probe_method` | default GET, or POST with a body |
 | `probe_ok`, `probe_rejected` | status codes; default `200` and `401,403`. Any other status is "don't know" and is tried three times |
+| `probe_expect` | text the answer must contain, for example `"name":"deploy-bot"`: catches a valid value of **another account** |
 | `probe_ca_file`, `probe_allow_plaintext` | as for the store |
 
 The probe first sends a made-up value, which must be rejected: a probe that
 accepts anything proves nothing. That is one failed login per probe run, so
-mind providers that lock an account after a few. The answer's body is not read.
+mind providers that lock an account after a few. The answer's body is
+read only for `probe_expect`, and never shown.
 
 An AppRole secret id can be probed with a login:
 `probe_url: https://<store>/v1/auth/approle/login`,
