@@ -54,6 +54,7 @@ Usage:
   molt approve ID --registry FILE [--skip-watch]
   molt rollback ID --registry FILE
   molt status --registry FILE [--metrics-file FILE] [ID...]
+  molt record ID --registry FILE [--write | --push REMOTE [--base BRANCH] [--merge-request]]
   molt serve    (not implemented yet)
   molt version
 
@@ -70,6 +71,10 @@ an old credential. approve allows removing the old credential after the watch
 window (--skip-watch: now, after a leak). rollback goes back to the old value
 while that is possible. status shows runs and the next step. These commands
 write one JSON line per step to --event-log FILE ("-" for stderr).
+
+record brings the registry up to date after a rotation: fingerprints, date and
+the provider's id, nothing else. It shows the change, makes it (--write), or
+pushes it to a git remote as a branch, with a merge request on GitLab.
 
 MOLT_REGISTRY can name the registry file instead of --registry.
 
@@ -114,6 +119,8 @@ func Run(args []string, env Env) int {
 		return cmdRun(args[0], args[1:], env)
 	case "status":
 		return cmdStatus(args[1:], env)
+	case "record":
+		return cmdRecord(args[1:], env)
 	case "serve":
 		fmt.Fprintf(env.Stderr, "molt %s: not implemented yet (see lode/plans/README.md)\n", args[0])
 		return ExitNotYet

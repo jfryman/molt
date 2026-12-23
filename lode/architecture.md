@@ -294,6 +294,7 @@ pushgateway and no `last_over_time` workarounds.
 | `molt resume [<id>...]` | carry on: after a crash, when a watch window ends, after a person removed the old credential. Without ids: every open run, so a timer can call it |
 | `molt approve <id> [--skip-watch]` | allow removing the old credential, after the window or (a leak) at once |
 | `molt rollback <id>` | a person goes back to the old value, until the approval |
+| `molt record <id> [--write \| --push <remote>]` | bring the registry up to date after a rotation: a diff, the file, or a branch with a merge request |
 | `molt status [<id>...]` | runs, events, next step, metrics |
 | `molt serve` | scheduler + `/metrics` + `/healthz` + approve/paste endpoints (planned) |
 

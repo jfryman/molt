@@ -16,6 +16,7 @@ All notable changes to molt are documented here. The format follows
 - `molt rotate`, `resume`, `approve`, `rollback` and `status`, end to end for the `manual` provider; JSON event log.
 - Runs survive a restart: state, lock and staged value in the secret store.
 - The new value is probed before anything is written, and the old one must be rejected before a run is done.
+- `molt record`: the new fingerprint, date and provider id go into the registry, as a diff, in the file, or as a branch with a merge request.
 - `external-secrets`, `k8s-rollout-restart` and `systemd-restart` consumers. No reader is restarted twice for the same value.
 - `gitlab-pat` and `gitlab-project-token` providers: create, probe, revoke, last used.
 - molt checks `provider_id` against the stored value where the provider can tell, and finds it out when it is missing.

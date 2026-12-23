@@ -328,23 +328,22 @@ func nextStep(r *rotation.Run, now time.Time) string {
 	return "molt resume " + id
 }
 
-// registryEdit is the change a rotation makes to the registry, while the
-// registry does not have it yet.
+// registryEdit tells how to record what a rotation changed, while the registry
+// does not have it yet.
 func registryEdit(reg *registry.Registry, r *rotation.Run) string {
-	c := reg.Credentials[r.CredentialID]
-	if c != nil && r.State == rotation.RolledBack && r.NewFP != "" && c.Fingerprint.Current == r.NewFP {
-		return fmt.Sprintf("the registry already has the new fingerprint: set credentials.%s.fingerprint.current back to %q\n", r.CredentialID, r.OldFP)
-	}
-	if c == nil || r.KeptAt.IsZero() || r.State == rotation.RolledBack || r.NewFP == c.Fingerprint.Current {
+	ch, any := recordChange(reg.Credentials[r.CredentialID], r)
+	if !any {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "record it in the registry, under credentials.%s:\n", r.CredentialID)
-	fmt.Fprintf(&b, "    last_rotated: %s\n", r.KeptAt.UTC().Format(time.RFC3339))
-	fmt.Fprintf(&b, "    fingerprint: {kind: %s, len: %d, current: %q, previous: %q}\n", c.Fingerprint.Kind, c.Fingerprint.Len, r.NewFP, r.OldFP)
-	if r.NewProviderID != "" {
-		fmt.Fprintf(&b, "    provider_id: %q\n", r.NewProviderID)
+	fmt.Fprintf(&b, "record it in the registry: molt record %s --write (or --push), which sets\n", r.CredentialID)
+	if !ch.LastRotated.IsZero() {
+		fmt.Fprintf(&b, "    last_rotated: %s\n", ch.LastRotated.UTC().Format(time.RFC3339))
 	}
+	if ch.ProviderID != "" {
+		fmt.Fprintf(&b, "    provider_id: %q\n", ch.ProviderID)
+	}
+	fmt.Fprintf(&b, "    fingerprint: current: %q, previous: %q\n", ch.Current, ch.Previous)
 	return b.String()
 }
 

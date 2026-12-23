@@ -141,6 +141,12 @@ killed. The pod template and systemd can, so molt asks them. For a service that
 means one clock: molt must run on that machine. *Push back if* you need
 services on other machines; that would be an agent or SSH, and a bigger right.
 
+## D27. The registry is edited as text (2026-12-23)
+Writing the YAML out again would lose comments and layout, and a review would
+have to read the whole file. molt replaces the four values where they stand,
+then reads the result: anything else that changed is a refusal. The push goes
+through `git`, with the rights of who runs it: no forge token, no API client.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

@@ -96,14 +96,15 @@ into the registry as `current`.
 | `broken` | neither value is known to work | act now, see below |
 | `stopped: ...` | the store or provider gave no answer, or you interrupted it | `molt resume status-page-token` |
 
-4. Copy the lines under "record it in the registry" into the registry, by PR.
+4. `molt record status-page-token --push origin --merge-request` records the new
+   fingerprint in the registry ([registry.md](registry.md), "Who edits it").
    The next rotation holds until you do.
 
 ## 3. Watch, approve, remove the old one
 
 - During the watch window both work. If something breaks that the probe did not
   see: `molt rollback status-page-token` puts the old value back.
-  If you had recorded the new fingerprint already, set `current` back too.
+  If you had recorded the new fingerprint already, `molt record` changes it back.
 - After the window: `molt resume status-page-token`, then
   `molt approve status-page-token`. There is no way back from here.
 - Remove the old credential at the provider, then run `molt resume

@@ -138,7 +138,7 @@ func (l *lab) command(stdin, killAt string, args ...string) (*exec.Cmd, *bytes.B
 		l.t.Fatal(err)
 	}
 	args = append(args, "--registry", l.reg)
-	if args[0] != "drift" && args[0] != "verify" && args[0] != "status" {
+	if args[0] != "drift" && args[0] != "verify" && args[0] != "status" && args[0] != "record" {
 		args = append(args, "--event-log", l.log)
 	}
 	for _, a := range args {
@@ -317,11 +317,8 @@ func TestRotateEndToEnd(t *testing.T) {
 	}
 
 	// A second rotation, once the registry has the first one: back to a fresh value.
-	b, _ := os.ReadFile(l.reg)
-	b = bytes.Replace(b, []byte("current: "+want12(oldVal)), []byte("current: "+want12(newVal)), 1)
-	if err := os.WriteFile(l.reg, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	l.molt("", ExitOK, "+    fingerprint: {kind: sha256, current: \""+want12(newVal), "record", "bot", "--write")
+	l.molt("", ExitOK, "nothing to record", "record", "bot")
 	l.api.set(theirsVal, true)
 	l.molt(theirsVal, ExitOK, "bot: watch", "rotate", "bot", "--paste")
 	l.wantInUse(theirsVal)
@@ -354,11 +351,10 @@ func TestGoBackByHandDuringTheWatch(t *testing.T) {
 	l.api.set(newVal, true)
 	l.molt(newVal, ExitOK, "bot: watch", "rotate", "bot", "--paste")
 	l.wantInUse(newVal)
-	b, _ := os.ReadFile(l.reg) // the person has already recorded the new fingerprint
-	if err := os.WriteFile(l.reg, bytes.Replace(b, []byte("current: "+want12(oldVal)), []byte("current: "+want12(newVal)), 1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	l.molt("", ExitOK, `fingerprint.current back to "`+want12(oldVal)+`"`, "rollback", "bot")
+	l.molt("", ExitOK, "", "record", "bot", "--write") // recorded too early
+	l.molt("", ExitOK, `current: "`+want12(oldVal)+`", previous: "`+want12(newVal)+`"`, "rollback", "bot")
+	l.molt("", ExitOK, "", "record", "bot", "--write")
+	l.molt("", ExitOK, "nothing to record", "record", "bot")
 	l.wantInUse(oldVal)
 	l.molt("", ExitProblem, "no open run", "rollback", "bot")
 }

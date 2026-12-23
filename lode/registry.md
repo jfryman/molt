@@ -66,7 +66,16 @@ Everything else may change.
 
 People add and change entries by PR. molt itself only updates
 `fingerprint.current`, `fingerprint.previous`, `provider_id` and
-`last_rotated` after a rotation, also by PR/MR (open question 1 in
-[decisions.md](decisions.md)). The PR is not built yet: `molt rotate` and `molt
-status` print the lines to change, `molt drift` says `registry-behind`, and the
-next rotation holds until the registry is right.
+`last_rotated` after a rotation (`molt record`), and changes no other byte:
+
+| Command | Does |
+|---|---|
+| `molt record <id>` | shows the change as a diff |
+| `... --write` | makes it in the file |
+| `... --push origin` | pushes one commit on a branch `molt/<id>-<run>`, on top of the remote's default branch. The working copy stays as it is |
+| `... --push origin --merge-request` | the same, and GitLab opens the merge request. On GitHub, open it with the link that the push prints |
+
+It takes the last run from molt's state. After a rollback it changes the
+fingerprint back if that was recorded already. It refuses a file where the
+entry shares an anchor. Until it is recorded, `molt drift` says
+`registry-behind`, and the next rotation holds.
