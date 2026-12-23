@@ -106,6 +106,24 @@ old credential is approved for removal. After a leak the watch window protects
 the wrong side, so `molt approve --skip-watch` ends it. Both are recorded in
 the run's events.
 
+## D21. Staged values are destroyed by version (2026-12-23)
+Deleting the whole path (metadata) resets the version count. A delete that
+arrived late then took the next run's value, and a late write left a value
+behind. KV's `destroy` names versions, and the count goes on. The policy line
+is `update` on `<mount>/destroy/<base>/staged/<id>`, a smaller right than
+deleting metadata.
+
+## D22. A run is tied to the registry entries it began with (2026-12-23)
+Before this, a renamed store crashed molt, and another provider or copy list
+made it check or delete the wrong thing. Refusing is dull and safe: the way out
+is `git`. *Push back if* a run has to survive a move of its paths.
+
+## D23. The lock is a clock plus check-and-set, no fencing token (2026-12-23)
+KV v2 cannot check a lock's number in a write to another path. It is not needed
+there: the version check does that work, because a run never ends with a path at
+the version that a sleeping process expects. For calls to a provider or a
+reader nothing can check it, so those have to be harmless when repeated.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

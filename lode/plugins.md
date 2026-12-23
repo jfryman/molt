@@ -58,8 +58,10 @@ Behaviour worth knowing:
   active node or a load balancer.
 - Server messages reach an error only if they are on a short list of known
   phrases; anything else says "message withheld".
-- It logs in again after 2/3 of the token's life and revokes its own login
-  token when it closes.
+- It logs in again after 2/3 of the token's life, and once when a request is
+  denied (the login may have ended early). It revokes its own login token when
+  it closes.
+- A 4xx without the server's own JSON is "no answer": it comes from a proxy.
 
 ## Provider
 
@@ -71,6 +73,9 @@ Behaviour worth knowing:
 | `CheckProbe(cred)` | optional: prove that the probe can say no |
 | `Disable` / `Delete(cred, id)` | retire the old credential |
 | `LastUsed(cred, id)` | when the provider last saw it, if known |
+
+`Disable`, `Delete` and a consumer's refresh can be asked for twice, or late by
+a process that slept: they must do no harm then.
 
 No `Mint` capability = **human step**: molt sends an `action` notice and waits
 for a paste on stdin (`molt rotate <id> --paste`, never argv, no echo).

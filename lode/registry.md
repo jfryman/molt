@@ -55,6 +55,13 @@ fingerprints, never values**. Decoding is strict: an unknown key (for example
 - `sha256` refused on `entropy: low`; `restricted` + `auto` refused;
 - `two_live: true` refused where the plugin can't; `auto_delete` needs two_live.
 
+## Editing during a run
+
+An open run stops when its `copies`, their `stores` (address, mount, transit
+key), its provider entry (except `watch_window` and `auto_delete`), its
+`config`, or the kind or length of its fingerprint change. End the run first.
+Everything else may change.
+
 ## Who edits it
 
 People add and change entries by PR. molt itself only updates

@@ -16,4 +16,15 @@ All notable changes to molt are documented here. The format follows
 - `molt rotate`, `resume`, `approve`, `rollback` and `status`, end to end for the `manual` provider; JSON event log.
 - Runs survive a restart: state, lock and staged value in the secret store.
 - The new value is probed before anything is written, and the old one must be rejected before a run is done.
+- `molt rollback` also calls off a run that has not written anything yet, or that stopped half way.
 - Rotation state machine (pure logic, tested with fakes); plugin interfaces and catalog.
+
+### Changed
+- Policy: the staged value needs `update` on `<mount>/destroy/<base>/staged/<id>`, no longer `delete` on its metadata.
+- A run stops when the registry entries it relies on change before it ends.
+
+### Fixed
+- A molt that slept for longer than its lock could remove the next run's staged value, or leave one behind.
+- A lost or doubled answer of the store was taken for another molt, and could lock a credential for a minute.
+- A 404 or 403 from a proxy in front of the store was taken for the store's answer; a login that ended early for a refusal.
+- A store renamed in the registry during a run crashed molt.

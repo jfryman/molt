@@ -209,7 +209,9 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 			return say(ExitBusy, "a run is already open in state %s; next: %s", r.State, nextStep(r, env.Now()))
 		}
 		if !open {
-			if err := x.Prepare(ctx, discard); err != nil {
+			if err := x.Prepare(ctx, discard); errors.Is(err, plugin.ErrUnavailable) {
+				return say(ExitError, "%v; nothing was started", err)
+			} else if err != nil {
 				return say(ExitProblem, "%v", err)
 			}
 			j.seen = 0
@@ -270,7 +272,7 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 		return say(ExitError, "stopped: %v\n    nothing is lost; next: molt resume %s", err, id)
 	}
 	code := report(env, reg, r)
-	if name == "rollback" && r.State == rotation.RolledBack {
+	if name == "rollback" && (r.State == rotation.RolledBack || r.State == rotation.Failed) {
 		return ExitOK // this is what was asked for
 	}
 	return code

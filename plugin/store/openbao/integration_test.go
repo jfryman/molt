@@ -309,10 +309,23 @@ func TestDocs(t *testing.T) {
 	if v, err := s.GetDoc(ctx, "molt/x", &d); err != nil || v != 1 || d.N != 1 {
 		t.Fatalf("get: %d %+v %v", v, d, err)
 	}
-	if err := s.DestroyDoc(ctx, "molt/x"); err != nil {
+	if err := s.DestroyDoc(ctx, "molt/x", 1); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := s.GetDoc(ctx, "molt/x", &d); !errors.Is(err, plugin.ErrNotFound) || v != 0 {
+	if v, err := s.GetDoc(ctx, "molt/x", &d); !errors.Is(err, plugin.ErrNotFound) || v != 1 {
 		t.Fatalf("after destroy: %d %v", v, err)
+	}
+	// A write and a delete from before the destroy that arrive late.
+	if _, err := s.PutDoc(ctx, "molt/x", doc{3}, 0); !errors.Is(err, plugin.ErrCASConflict) {
+		t.Fatalf("late write: %v", err)
+	}
+	if v, err := s.PutDoc(ctx, "molt/x", doc{4}, 1); err != nil || v != 2 {
+		t.Fatalf("next: %d %v", v, err)
+	}
+	if err := s.DestroyDoc(ctx, "molt/x", 1); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.GetDoc(ctx, "molt/x", &d); err != nil || v != 2 || d.N != 4 {
+		t.Fatalf("the late destroy hit the next document: %d %+v %v", v, d, err)
 	}
 }
