@@ -53,6 +53,7 @@ stateDiagram-v2
   mint --> test: provider minted
   mint --> await_human: no mint API
   await_human --> test: good value pasted
+  await_human --> failed: called off
   test --> write: new value works
   test --> failed: rejected, nothing written
   write --> refresh: CAS write to every path
@@ -79,6 +80,10 @@ stateDiagram-v2
   delete_old --> done: old value is rejected
   delete_old --> hold: delete refused, or a copy changed
 ```
+
+`molt rollback` works in every state from `plan` to `await_approval`. Before
+the first write there is nothing to put back: the run is called off and ends
+`failed`.
 
 A provider that is not `two_live` has no way back: where the diagram says
 `rollback`, `hold` or `failed` after the mint, the run ends `broken` and pages.
@@ -124,7 +129,35 @@ Run state lives in the secret store, under a path molt owns (`internal/runstate`
   lost, the work's context ends, and a late save fails.
 - Staged values are destroyed with all versions once every copy has the new
   value, or once the run ended with the old one in place. After `broken` they
-  stay, and a new run needs `--discard-staged`.
+  stay, and a new run needs `--discard-staged`. A failed removal is reported
+  and tried again at every later step.
+
+**A process that sleeps for longer than its lock** (stopped, or the whole
+machine) wakes up while another one has the run, or has finished it. What it
+does then is stopped in three ways:
+
+| It is about to | Stopped by |
+|---|---|
+| write a copy, or put one back | the version check: whoever took over has written that path, so its version moved on. A rollback writes *every* path of the run for this reason, also one that never got the new value |
+| save the run, take or renew the lock, stage a value | the version check |
+| destroy the staged value | it names versions, and version numbers are never used twice |
+| ask the provider for something, or refresh a reader | molt asks "do I still hold the lock?" right before, by the clock on the wall (Go's monotonic clock stands still while a machine sleeps) |
+
+The last row is a check and not a guarantee: a process stopped between the
+check and the call still makes that one call. So such calls must be harmless
+when they come late or twice ([plugins.md](plugins.md)).
+
+**Answers that go wrong.** A write whose answer is lost, or that something on
+the way delivers twice, looks like a failure or like someone else's write. molt
+reads back before it believes either. A 4xx that is not in the store's own
+format comes from a proxy and counts as "no answer". On "denied" molt logs in
+once more before it believes that.
+
+**A registry edited during a run.** A run remembers short hashes of the entries
+it relies on (`Pins`): copies, stores, provider, fingerprint kind. When one
+changed, every command on that run stops and names it. Put it back, end the
+run, then edit. Owner, cadence, watch window, consumers, recorded fingerprints
+and logins may change at any time.
 
 **The one gap.** With a mint API that revokes the old value at once, molt can be
 killed after the provider did it and before the answer is staged. Then both are
@@ -133,8 +166,11 @@ rejected) and pages. Prefer create-then-revoke over a rotate call where a
 provider has both.
 
 Tests (`internal/runstate/kill_test.go`) stop a run at every point of every
-state, 135 cases against a real dev server, and check each time that a working
-value is reachable, that the lock holds, and that the next process finishes.
+state, against a real dev server, and check each time that a working value is
+reachable, that the lock holds, and that the next process finishes.
+`internal/cli/attack_test.go` stops real processes with SIGSTOP (once for over
+a minute, with a write on its way), and breaks, doubles, loses or seals each of
+the 38 requests of a rotation in turn.
 
 ## Fingerprints
 

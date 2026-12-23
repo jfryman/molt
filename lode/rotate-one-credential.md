@@ -50,7 +50,7 @@ path "secret/metadata/status-page/api" { capabilities = ["read"] }
 path "secret/data/molt/runs/status-page-token"       { capabilities = ["create", "read", "update"] }
 path "secret/data/molt/locks/status-page-token"      { capabilities = ["create", "read", "update"] }
 path "secret/data/molt/staged/status-page-token"     { capabilities = ["create", "read", "update"] }
-path "secret/metadata/molt/staged/status-page-token" { capabilities = ["delete"] }
+path "secret/destroy/molt/staged/status-page-token"  { capabilities = ["update"] }
 ```
 
 Nobody else should be able to read `molt/staged/*`: during a rotation it holds
@@ -111,6 +111,10 @@ into the registry as `current`.
 
 ## When it goes wrong
 
+- **You want to stop, wherever it is.** `molt rollback status-page-token`. It
+  puts the old value back where the new one was written, and ends the run.
+- **`the registry changed since this run began`.** Put back what it names
+  (`git diff`), end the run, then make the change.
 - **molt or the machine died.** Wait a minute for its lock to end, then
   `molt resume`. It carries on or rolls back.
 - **`another molt is working on this credential`.** It says who and until when.

@@ -24,7 +24,8 @@ import (
 type Docs interface {
 	GetDoc(ctx context.Context, path string, out any) (int, error)
 	PutDoc(ctx context.Context, path string, doc any, cas int) (int, error)
-	DestroyDoc(ctx context.Context, path string) error
+	// DestroyDoc removes the contents for good, up to and including version.
+	DestroyDoc(ctx context.Context, path string, version int) error
 }
 
 // DefaultTTL is how long a lock outlives a process that was killed.
@@ -59,15 +60,18 @@ type lockDoc struct {
 }
 
 type stagedDoc struct {
-	RunID string `json:"run_id"`
-	Value string `json:"value"`
+	RunID      string `json:"run_id"`
+	Value      string `json:"value"`
+	ProviderID string `json:"provider_id,omitempty"`
 }
 
 func (s *Store) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
 	}
-	return time.Now()
+	// Without Go's monotonic reading, which stands still while the machine
+	// sleeps: another molt may have taken over in that time.
+	return time.Now().Round(0)
 }
 
 func (s *Store) ttl() time.Duration {
@@ -109,6 +113,12 @@ type Session struct {
 
 var _ rotation.Persister = (*Session)(nil)
 
+// unsure: the write may have happened. A conflict counts too, because a
+// request that something on the way delivers twice conflicts with itself.
+func unsure(err error) bool {
+	return errors.Is(err, plugin.ErrUnavailable) || errors.Is(err, plugin.ErrCASConflict)
+}
+
 func random() (string, error) {
 	b := make([]byte, 12)
 	_, err := rand.Read(b)
@@ -134,6 +144,13 @@ func (s *Store) Open(ctx context.Context, id string) (*Session, error) {
 	x := &Session{s: s, id: id, done: make(chan struct{})}
 	x.lock = lockDoc{Owner: owner, Who: fmt.Sprintf("%s pid %d", host, os.Getpid()), Until: s.now().Add(s.ttl())}
 	x.lockV, err = s.Docs.PutDoc(ctx, s.lockPath(id), x.lock, v)
+	if unsure(err) {
+		// Our own write, with its answer lost or doubled?
+		var cur lockDoc
+		if cv, gerr := s.Docs.GetDoc(ctx, s.lockPath(id), &cur); gerr == nil && cur.Owner == owner {
+			x.lockV, err = cv, nil
+		}
+	}
 	if errors.Is(err, plugin.ErrCASConflict) {
 		return nil, fmt.Errorf("%w (it took the lock at the same moment)", ErrBusy)
 	}
@@ -161,8 +178,7 @@ func (x *Session) Run() *rotation.Run { return x.rec.Run }
 
 func (x *Session) renew() {
 	defer close(x.done)
-	ttl := x.s.ttl()
-	tick := time.NewTicker(ttl / 4)
+	tick := time.NewTicker(x.s.ttl() / 4)
 	defer tick.Stop()
 	for {
 		select {
@@ -171,31 +187,52 @@ func (x *Session) renew() {
 		case <-tick.C:
 		}
 		x.mu.Lock()
-		next := x.lock
-		next.Until = x.s.now().Add(ttl)
-		// Never let a slow answer outlive the lock.
-		rctx, stop := context.WithTimeout(x.ctx, ttl/4)
-		v, err := x.s.Docs.PutDoc(rctx, x.s.lockPath(x.id), next, x.lockV)
-		stop()
-		switch {
-		case err == nil:
-			x.lock, x.lockV = next, v
-		case errors.Is(err, plugin.ErrCASConflict):
-			// Ours after an answer that got lost, or someone else's?
-			var cur lockDoc
-			rctx, stop := context.WithTimeout(x.ctx, ttl/4)
-			v, gerr := x.s.Docs.GetDoc(rctx, x.s.lockPath(x.id), &cur)
-			stop()
-			if gerr == nil && cur.Owner == x.lock.Owner {
-				x.lock, x.lockV = cur, v
-			} else if gerr == nil {
-				x.cancel(ErrLost)
-			}
-		}
-		if x.ctx.Err() == nil && !x.s.now().Add(ttl/4).Before(x.lock.Until) {
-			x.cancel(fmt.Errorf("%w: the lock could not be renewed", ErrLost))
-		}
+		x.renewOnce()
 		x.mu.Unlock()
+	}
+}
+
+// Held implements rotation.Persister. A process that was stopped for a while
+// finds out here, before it does anything, and not at the next renewal.
+func (x *Session) Held() error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.ctx.Err() == nil && !x.fresh() {
+		x.renewOnce()
+	}
+	return context.Cause(x.ctx)
+}
+
+// fresh: the lock lasts long enough to start something.
+func (x *Session) fresh() bool { return x.s.now().Add(x.s.ttl() / 4).Before(x.lock.Until) }
+
+// renewOnce extends the lock, or ends the session when it cannot. Call it
+// with mu held.
+func (x *Session) renewOnce() {
+	ttl := x.s.ttl()
+	next := x.lock
+	next.Until = x.s.now().Add(ttl)
+	// Never let a slow answer outlive the lock.
+	rctx, stop := context.WithTimeout(x.ctx, ttl/4)
+	v, err := x.s.Docs.PutDoc(rctx, x.s.lockPath(x.id), next, x.lockV)
+	stop()
+	switch {
+	case err == nil:
+		x.lock, x.lockV = next, v
+	case unsure(err):
+		// Ours after an answer that got lost, or someone else's?
+		var cur lockDoc
+		rctx, stop := context.WithTimeout(x.ctx, ttl/4)
+		v, gerr := x.s.Docs.GetDoc(rctx, x.s.lockPath(x.id), &cur)
+		stop()
+		if gerr == nil && cur.Owner == x.lock.Owner {
+			x.lock, x.lockV = cur, v
+		} else if gerr == nil {
+			x.cancel(ErrLost)
+		}
+	}
+	if x.ctx.Err() == nil && !x.fresh() {
+		x.cancel(fmt.Errorf("%w: the lock could not be renewed", ErrLost))
 	}
 }
 
@@ -210,7 +247,22 @@ func (x *Session) Close() {
 	free := x.lock
 	free.Until = time.Time{}
 	// If this fails, the lock ends by itself; if someone else has it, it conflicts.
-	_, _ = x.s.Docs.PutDoc(ctx, x.s.lockPath(x.id), free, x.lockV)
+	for try := 0; try < 3; try++ {
+		_, err := x.s.Docs.PutDoc(ctx, x.s.lockPath(x.id), free, x.lockV)
+		if !unsure(err) {
+			return
+		}
+		// A renewal that we just cut off may have got through and moved the version.
+		var cur lockDoc
+		if v, gerr := x.s.Docs.GetDoc(ctx, x.s.lockPath(x.id), &cur); gerr == nil {
+			if cur.Owner != x.lock.Owner || cur.Until.IsZero() {
+				return
+			}
+			x.lockV = v
+			continue
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // Prepare makes room for a new run: the last one must have ended, and its
@@ -222,16 +274,16 @@ func (x *Session) Prepare(ctx context.Context, discard bool) error {
 	}
 	var d stagedDoc
 	v, err := x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &d)
-	if errors.Is(err, plugin.ErrNotFound) && v == 0 {
-		return nil
+	if errors.Is(err, plugin.ErrNotFound) {
+		return x.s.Docs.DestroyDoc(ctx, x.s.stagedPath(x.id), v) // it may only be marked as deleted
 	}
-	if err != nil && !errors.Is(err, plugin.ErrNotFound) {
+	if err != nil {
 		return fmt.Errorf("checking for a staged value: %w", err)
 	}
 	if (x.rec.Run == nil || x.rec.Run.State == rotation.Broken) && !discard {
 		return fmt.Errorf("the last run did not end well and its new value is still kept in %s; it may be the only one that works. When you no longer need it, start again with --discard-staged", x.s.stagedPath(x.id))
 	}
-	return x.s.Docs.DestroyDoc(ctx, x.s.stagedPath(x.id))
+	return x.s.Docs.DestroyDoc(ctx, x.s.stagedPath(x.id), v)
 }
 
 // Save implements rotation.Persister.
@@ -251,8 +303,8 @@ func (x *Session) Save(ctx context.Context, r *rotation.Run) error {
 		}
 	}
 	v, err := x.s.Docs.PutDoc(ctx, x.s.runPath(x.id), next, x.version)
-	if errors.Is(err, plugin.ErrUnavailable) {
-		// The answer got lost; the write may still have happened.
+	if unsure(err) {
+		// The answer got lost or doubled; the write may still have happened.
 		var cur Record
 		if cv, gerr := x.s.Docs.GetDoc(ctx, x.s.runPath(x.id), &cur); gerr == nil && cur.Seq == seq {
 			v, err = cv, nil
@@ -269,49 +321,68 @@ func (x *Session) Save(ctx context.Context, r *rotation.Run) error {
 }
 
 // Stage implements rotation.Persister.
-func (x *Session) Stage(ctx context.Context, runID string, value []byte) error {
+func (x *Session) Stage(ctx context.Context, runID string, value []byte, providerID string) error {
+	want := stagedDoc{RunID: runID, Value: string(value), ProviderID: providerID}
 	var cur stagedDoc
 	v, err := x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &cur)
 	switch {
 	case err == nil && cur.RunID != runID:
 		return errors.New("another run's value is still staged")
-	case err == nil && cur.Value == string(value):
+	case err == nil && cur == want:
 		return nil
 	case err != nil && !errors.Is(err, plugin.ErrNotFound):
 		return err
 	}
-	if _, err = x.s.Docs.PutDoc(ctx, x.s.stagedPath(x.id), stagedDoc{RunID: runID, Value: string(value)}, v); err != nil {
-		return err
+	_, perr := x.s.Docs.PutDoc(ctx, x.s.stagedPath(x.id), want, v)
+	if perr != nil && !unsure(perr) {
+		return perr
+	}
+	// Only the holder of the lock writes here, so a conflict that is not our
+	// own write means that we no longer hold it.
+	if errors.Is(perr, plugin.ErrCASConflict) {
+		perr = ErrLost
 	}
 	// Trust it only once it reads back.
-	if _, err = x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &cur); err != nil {
+	cur = stagedDoc{}
+	if _, err = x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &cur); err != nil && perr == nil {
 		return err
 	}
-	if cur.RunID != runID || cur.Value != string(value) {
-		return errors.New("the staged value did not read back")
+	if cur != want && errors.Is(perr, ErrLost) {
+		return ErrLost
+	}
+	if cur != want {
+		return errors.Join(errors.New("the staged value did not read back"), perr)
 	}
 	return nil
 }
 
 // Staged implements rotation.Persister.
-func (x *Session) Staged(ctx context.Context, runID string) ([]byte, error) {
-	var d stagedDoc
-	if _, err := x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &d); err != nil {
-		return nil, err
-	}
-	if d.RunID != runID {
-		return nil, plugin.ErrNotFound
-	}
-	return []byte(d.Value), nil
+func (x *Session) Staged(ctx context.Context, runID string) (value []byte, providerID string, err error) {
+	_, d, err := x.staged(ctx, runID)
+	return []byte(d.Value), d.ProviderID, err
 }
 
-// Unstage implements rotation.Persister. The value goes with all its versions.
+func (x *Session) staged(ctx context.Context, runID string) (int, stagedDoc, error) {
+	var d stagedDoc
+	v, err := x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &d)
+	if err != nil {
+		return 0, stagedDoc{}, err
+	}
+	if d.RunID != runID {
+		return 0, stagedDoc{}, plugin.ErrNotFound
+	}
+	return v, d, nil
+}
+
+// Unstage implements rotation.Persister. The value goes with all its versions,
+// but never a version that another run staged after we looked.
 func (x *Session) Unstage(ctx context.Context, runID string) error {
-	if _, err := x.Staged(ctx, runID); err != nil {
-		if errors.Is(err, plugin.ErrNotFound) {
-			return nil
-		}
+	v, _, err := x.staged(ctx, runID)
+	if errors.Is(err, plugin.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return x.s.Docs.DestroyDoc(ctx, x.s.stagedPath(x.id))
+	return x.s.Docs.DestroyDoc(ctx, x.s.stagedPath(x.id), v)
 }

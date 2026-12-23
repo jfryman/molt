@@ -416,9 +416,6 @@ func TestNoAnswerFromTheProviderDecidesNothing(t *testing.T) {
 func TestPersonGoesBackDuringWatch(t *testing.T) {
 	h := newHarness(t, "console", true, false)
 	r := h.run()
-	if r.AskRollback() == nil {
-		t.Fatal("rollback accepted before anything was written")
-	}
 	r.Paste([]byte(newVal))
 	h.advance(r)
 	if err := r.AskRollback(); err != nil {

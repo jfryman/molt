@@ -42,7 +42,7 @@ var transitions = map[State][]State{
 	Due:           {Plan},
 	Plan:          {Mint, Hold, Failed},
 	Mint:          {Test, AwaitHuman, Failed, Broken},
-	AwaitHuman:    {Test, AwaitHuman},
+	AwaitHuman:    {Test, AwaitHuman, Failed, Broken},
 	Test:          {Write, Failed, Broken},
 	Write:         {Refresh, Hold, Rollback, Failed, Broken},
 	Refresh:       {Verify, Rollback, Broken},

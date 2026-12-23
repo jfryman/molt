@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,6 +30,7 @@ type Server struct {
 	t     testing.TB
 	Addr  string
 	Token string // root token of this throwaway server
+	out   *syncBuffer
 }
 
 // Start runs a dev server, or skips the test when MOLT_TEST_BAO is not set.
@@ -63,8 +66,9 @@ func (s *Server) start(bin string) bool {
 	// A clean environment: no BAO_* or VAULT_* of the person running the tests.
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "BAO_DEV_ROOT_TOKEN_ID=" + s.Token}
 	cmd.Dir = home
-	var out bytes.Buffer
+	var out syncBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	s.out = &out
 	if err := cmd.Start(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -166,6 +170,59 @@ func (s *Server) GetKV(path string) (map[string]any, int) {
 	v, _ := m["version"].(float64)
 	return f, int(v)
 }
+
+// Gone reports whether no version of secret/<path> can be read any more.
+func (s *Server) Gone(path string) bool {
+	s.t.Helper()
+	code, b := s.Try("GET", "secret/metadata/"+path, nil)
+	var m struct {
+		Data struct {
+			Versions map[string]struct{ Destroyed bool }
+		}
+	}
+	if code != 404 && (code != 200 || json.Unmarshal(b, &m) != nil) {
+		s.t.Fatalf("metadata of %s: HTTP %d", path, code)
+	}
+	for _, v := range m.Data.Versions {
+		if !v.Destroyed {
+			return false
+		}
+	}
+	return true
+}
+
+// Seal seals the server: every request then answers 503 until Unseal.
+func (s *Server) Seal() {
+	s.t.Helper()
+	s.API("PUT", "sys/seal", nil)
+}
+
+// Unseal undoes Seal and waits until the secrets engines answer.
+func (s *Server) Unseal() {
+	s.t.Helper()
+	_, rest, _ := strings.Cut(s.out.String(), "Unseal Key: ")
+	key, _, _ := strings.Cut(rest, "\n")
+	s.API("PUT", "sys/unseal", map[string]any{"key": strings.TrimSpace(key)})
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if code, _ := s.Try("GET", "secret/config", nil); code == 200 {
+			return
+		}
+	}
+	s.t.Fatal("still not answering after the unseal")
+}
+
+// syncBuffer collects the server's output while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
 
 // Policy writes an ACL policy.
 func (s *Server) Policy(name, hcl string) {

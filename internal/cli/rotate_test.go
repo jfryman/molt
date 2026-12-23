@@ -40,10 +40,14 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	killAt := os.Getenv("MOLT_TEST_KILL_AT")
-	os.Exit(processMain(Env{lockTTL: testLockTTL, hook: func(point string) {
+	ttl, _ := time.ParseDuration(os.Getenv("MOLT_TEST_LOCK_TTL"))
+	os.Exit(processMain(Env{lockTTL: ttl, hook: func(point string) {
 		if point == killAt {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 			select {}
+		}
+		if point == os.Getenv("MOLT_TEST_STOP_AT") {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
 		}
 	}}))
 }
@@ -55,6 +59,7 @@ type lab struct {
 	api      *api
 	reg      string
 	log      string
+	ttl      time.Duration
 	otel     *httptest.Server
 	mu       sync.Mutex
 	traces   bytes.Buffer
@@ -62,7 +67,7 @@ type lab struct {
 }
 
 func newLab(t *testing.T, watch string) *lab {
-	l := &lab{t: t, srv: baotest.Start(t), api: newAPI(t, oldVal)}
+	l := &lab{t: t, srv: baotest.Start(t), api: newAPI(t, oldVal), ttl: testLockTTL}
 	l.otel = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -119,7 +124,7 @@ path "secret/metadata/app/two"    { capabilities = ["read"] }
 path "secret/data/molt/runs/bot"       { capabilities = ["create", "read", "update"] }
 path "secret/data/molt/locks/bot"      { capabilities = ["create", "read", "update"] }
 path "secret/data/molt/staged/bot"     { capabilities = ["create", "read", "update"] }
-path "secret/metadata/molt/staged/bot" { capabilities = ["delete"] }
+path "secret/destroy/molt/staged/bot"  { capabilities = ["update"] }
 `
 
 func (l *lab) command(stdin, killAt string, args ...string) (*exec.Cmd, *bytes.Buffer) {
@@ -135,7 +140,8 @@ func (l *lab) command(stdin, killAt string, args ...string) (*exec.Cmd, *bytes.B
 		l.noValue("process arguments", a)
 	}
 	cmd := exec.Command(self, args...)
-	cmd.Env = []string{"MOLT_TEST_BE_MOLT=1", "MOLT_TEST_KILL_AT=" + killAt, "OTEL_EXPORTER_OTLP_ENDPOINT=" + l.otel.URL, "HOME=" + l.t.TempDir()}
+	cmd.Env = []string{"MOLT_TEST_BE_MOLT=1", "MOLT_TEST_KILL_AT=" + killAt, "MOLT_TEST_LOCK_TTL=" + l.ttl.String(),
+		"OTEL_EXPORTER_OTLP_ENDPOINT=" + l.otel.URL, "HOME=" + l.t.TempDir()}
 	cmd.Stdin = strings.NewReader(stdin)
 	out := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out
@@ -233,8 +239,8 @@ func (l *lab) wantInUse(v string) {
 
 func (l *lab) stagedGone() {
 	l.t.Helper()
-	if code, _ := l.srv.Try("GET", "secret/metadata/molt/staged/bot", nil); code != 404 {
-		l.t.Fatalf("staged value still there: HTTP %d", code)
+	if !l.srv.Gone("molt/staged/bot") {
+		l.t.Fatal("the staged value is still there")
 	}
 }
 

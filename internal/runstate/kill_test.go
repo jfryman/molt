@@ -233,7 +233,7 @@ func (w *world) checkEnd(end, want rotation.State) {
 	if (want == rotation.RolledBack) != (cur == oldVal) {
 		w.t.Fatal("wrong value in place")
 	}
-	if code, _ := w.srv.Try("GET", "secret/metadata/"+w.name+"/molt/staged/tok", nil); code != 404 {
+	if !w.srv.Gone(w.name + "/molt/staged/tok") {
 		w.t.Fatal("the staged value was not removed")
 	}
 	if code, body := w.srv.Try("GET", "secret/data/"+w.name+"/molt/runs/tok", nil); code != 200 ||

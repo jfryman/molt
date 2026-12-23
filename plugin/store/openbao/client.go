@@ -144,9 +144,12 @@ func (e *apiError) Unwrap() error { return e.kind }
 func classify(status int, body []byte) *apiError {
 	e := &apiError{status: status}
 	var r struct {
-		Errors []string `json:"errors"`
+		Errors []string        `json:"errors"`
+		Data   json.RawMessage `json:"data"`
 	}
-	_ = json.Unmarshal(body, &r)
+	// The server answers every error with one of these two. Anything else is a
+	// load balancer or a proxy, and its "404" or "403" says nothing about a secret.
+	ours := json.Unmarshal(body, &r) == nil && (r.Errors != nil || r.Data != nil)
 	all := strings.Join(r.Errors, "; ")
 	for _, k := range known {
 		if strings.Contains(strings.ToLower(all), strings.ToLower(k)) {
@@ -158,6 +161,8 @@ func classify(status int, body []byte) *apiError {
 		e.msg = "message withheld"
 	}
 	switch {
+	case !ours && status >= 400 && status < 500:
+		e.kind, e.msg = plugin.ErrUnavailable, "not an answer of the secret store (a proxy in front of it?)"
 	case status == http.StatusNotFound:
 		e.kind = plugin.ErrNotFound
 	case status == http.StatusBadRequest && e.msg == known[0]:
@@ -220,6 +225,14 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) ([]by
 		return nil, err
 	}
 	b, err := c.raw(ctx, method, path, tok, in)
+	if errors.Is(err, plugin.ErrDenied) && c.forget(tok) {
+		// Refused, so nothing happened. The login may have ended early (revoked,
+		// or this machine slept): with a new one, the answer is about the request.
+		if tok, err = c.getToken(ctx); err != nil {
+			return nil, err
+		}
+		b, err = c.raw(ctx, method, path, tok, in)
+	}
 	if err != nil {
 		return b, err
 	}
@@ -229,6 +242,19 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) ([]by
 		}
 	}
 	return b, nil
+}
+
+// forget drops a token this client logged in for, and reports if it did.
+func (c *client) forget(tok string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loggedIn {
+		return false
+	}
+	if c.token == tok {
+		c.token = ""
+	}
+	return true
 }
 
 func (c *client) getToken(ctx context.Context) (string, error) {

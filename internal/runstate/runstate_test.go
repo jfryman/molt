@@ -165,7 +165,7 @@ func TestStagedValueIsNotDroppedAfterBroken(t *testing.T) {
 	}
 	defer x.Close()
 	r := &rotation.Run{ID: "1", CredentialID: "c", State: rotation.Watch}
-	if err := errors.Join(x.Save(ctx, r), x.Stage(ctx, "1", []byte(newVal))); err != nil {
+	if err := errors.Join(x.Save(ctx, r), x.Stage(ctx, "1", []byte(newVal), "id-1")); err != nil {
 		t.Fatal(err)
 	}
 	if err := x.Prepare(ctx, true); err == nil || !strings.Contains(err.Error(), "still open") {
@@ -178,19 +178,108 @@ func TestStagedValueIsNotDroppedAfterBroken(t *testing.T) {
 	if err := x.Prepare(ctx, false); err == nil || !strings.Contains(err.Error(), "--discard-staged") {
 		t.Fatalf("dropped the staged value: %v", err)
 	}
-	if err := x.Stage(ctx, "2", []byte(oldVal)); err == nil {
+	if err := x.Stage(ctx, "2", []byte(oldVal), ""); err == nil {
 		t.Fatal("another run overwrote the staged value")
 	}
-	if v, err := x.Staged(ctx, "1"); err != nil || string(v) != newVal {
+	if v, id, err := x.Staged(ctx, "1"); err != nil || string(v) != newVal || id != "id-1" {
 		t.Fatalf("staged value: %v", err)
 	}
 	if err := x.Prepare(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.Staged(ctx, "1"); !errors.Is(err, plugin.ErrNotFound) {
+	if _, _, err := x.Staged(ctx, "1"); !errors.Is(err, plugin.ErrNotFound) {
 		t.Fatalf("after discard: %v", err)
 	}
 	if x.rec.Totals[rotation.Broken] != 1 {
 		t.Fatalf("totals %v", x.rec.Totals)
 	}
+}
+
+// While a machine sleeps, Go's monotonic clock stands still and the renewal
+// timer does not run. The first question after it wakes up must be about the
+// time on the wall.
+func TestLockAfterTheMachineSlept(t *testing.T) {
+	kv := docs(t)
+	if strings.Contains((&Store{}).now().String(), "m=") {
+		t.Fatal("the clock has a monotonic reading")
+	}
+	var mu sync.Mutex
+	slept := time.Duration(0)
+	s := &Store{Docs: kv, Base: "molt", Now: func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return time.Now().Round(0).Add(slept)
+	}}
+	ctx := context.Background()
+	sleep := func(d time.Duration) { mu.Lock(); slept += d; mu.Unlock() }
+
+	x, err := s.Open(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Close()
+	sleep(5 * time.Minute)
+	if err := x.Held(); err != nil || !x.fresh() {
+		t.Fatalf("nobody took over, so it may go on with a new lock: %v", err)
+	}
+	sleep(5 * time.Minute)
+	y, err := s.Open(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer y.Close()
+	if err := x.Held(); !errors.Is(err, ErrLost) || x.Context().Err() == nil {
+		t.Fatalf("another one took over: %v", err)
+	}
+	if err := y.Held(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// doubled delivers every write twice and passes on the second answer.
+type doubled struct{ Docs }
+
+func (d doubled) PutDoc(ctx context.Context, p string, doc any, cas int) (int, error) {
+	_, _ = d.Docs.PutDoc(ctx, p, doc, cas)
+	return d.Docs.PutDoc(ctx, p, doc, cas)
+}
+
+func TestOwnWriteDeliveredTwiceIsNotSomeoneElse(t *testing.T) {
+	s := &Store{Docs: doubled{docs(t)}, Base: "molt", TTL: 200 * time.Millisecond}
+	ctx := context.Background()
+	x, err := s.Open(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Close()
+	r := &rotation.Run{ID: "1", CredentialID: "c", State: rotation.Plan}
+	if err := errors.Join(x.Save(ctx, r), x.Stage(ctx, "1", []byte(newVal), ""), x.Save(ctx, r)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // renewals
+	if err := x.Held(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Close cuts off a renewal that reached the server: the lock must still go.
+func TestCloseDuringARenewalGivesTheLockBack(t *testing.T) {
+	kv := docs(t)
+	s := &Store{Docs: kv, Base: "molt"}
+	ctx := context.Background()
+	x, err := s.Open(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := x.lock
+	next.Until = time.Now().Add(DefaultTTL)
+	if _, err := kv.PutDoc(ctx, "molt/locks/c", next, x.lockV); err != nil { // the renewal nobody heard back from
+		t.Fatal(err)
+	}
+	x.Close()
+	y, err := s.Open(ctx, "c")
+	if err != nil {
+		t.Fatalf("still locked: %v", err)
+	}
+	y.Close()
 }

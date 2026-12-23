@@ -73,7 +73,7 @@ func New(cfg map[string]string) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", Type, err)
 	}
 	s := &Store{
-		c:     &client{base: base, namespace: cfg["namespace"], hc: hc, auth: a, now: time.Now},
+		c:     &client{base: base, namespace: cfg["namespace"], hc: hc, auth: a, now: wall},
 		mount: cfg["mount"], transit: or(cfg["transit_mount"], "transit"), hmacKey: cfg["hmac_key"], hmacKeyVer: 1,
 	}
 	if v := cfg["hmac_key_version"]; v != "" {
@@ -83,6 +83,10 @@ func New(cfg map[string]string) (*Store, error) {
 	}
 	return s, nil
 }
+
+// wall is the time without Go's monotonic reading, which stands still while
+// the machine sleeps. Tokens do not.
+func wall() time.Time { return time.Now().Round(0) }
 
 func or(v, def string) string {
 	if v == "" {
@@ -355,7 +359,8 @@ func (s *Store) HMAC(ctx context.Context, data []byte) (string, error) {
 }
 
 // GetDoc, PutDoc and DestroyDoc store molt's own documents (run state) in the
-// same mount. Version 0 with ErrNotFound means the path was never written.
+// same mount. Version 0 with ErrNotFound means the path was never written;
+// ErrNotFound with another version means that the document was destroyed.
 
 // GetDoc decodes a document into out and returns its version.
 func (s *Store) GetDoc(ctx context.Context, path string, out any) (int, error) {
@@ -375,12 +380,21 @@ func (s *Store) PutDoc(ctx context.Context, path string, doc any, cas int) (int,
 	return s.put(ctx, path, map[string]any{"doc": doc}, cas)
 }
 
-// DestroyDoc removes a document with all its versions.
-func (s *Store) DestroyDoc(ctx context.Context, path string) error {
-	p, err := apiPath(s.mount, "metadata", path)
+// DestroyDoc removes the contents of a document for good, up to and including
+// a version. The version count goes on, so neither a delete nor a write that
+// arrives late can touch what is written after this.
+func (s *Store) DestroyDoc(ctx context.Context, path string, version int) error {
+	p, err := apiPath(s.mount, "destroy", path)
 	if err != nil {
 		return err
 	}
-	_, err = s.c.do(ctx, http.MethodDelete, p, nil, nil)
+	var versions []int
+	for v := max(1, version-99); v <= version; v++ {
+		versions = append(versions, v)
+	}
+	if len(versions) == 0 {
+		return nil
+	}
+	_, err = s.c.do(ctx, http.MethodPost, p, map[string]any{"versions": versions}, nil)
 	return err
 }
