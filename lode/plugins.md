@@ -10,15 +10,56 @@ offline. Values cross these interfaces as `[]byte` and never go into errors.
 | Method | Contract |
 |---|---|
 | `Read(ref)` | value + version |
-| `Write(ref, value, cas)` | only if current version == cas; else `ErrCASConflict` |
-| `Rollback(ref, version)` | make an earlier version current (as a new version) |
-| `Metadata(ref)` | version + timestamps, no value |
+| `ReadVersion(ref, version)` | what the field held in an earlier version |
+| `Write(path, fields, value, cas)` | set these fields, keep the others; only if current version == cas (0 = must not exist) |
+| `Rollback(path, fields, version, cas)` | set these fields back to an earlier version, as a new version, with the same check |
+| `Metadata(path)` | versions, timestamps, `max_versions`, `cas_required`, `delete_version_after`; no value |
+
+A path has **one** version number for all its fields, so writes are per path:
+two copies on one path change in one write. A rollback restores only molt's
+fields and checks the version too, so it never undoes someone else's write.
+
+| Error | Means | A write may have happened |
+|---|---|---|
+| `ErrCASConflict` | someone else wrote in between | no |
+| `ErrNotFound` | path, version or field missing or deleted | no |
+| `ErrDenied` | the store refused | no |
+| `ErrUnavailable` | network, timeout, sealed, 5xx | **maybe**: read before anything else |
 
 Keyed fingerprints use `fingerprint.Keyed` (`HMAC(data) -> hex`), implemented by the store.
 
 | Type | Status | Notes |
 |---|---|---|
-| `openbao-kv2` | next | OpenBao or Vault KV v2 (`cas`), `transit/hmac/<key>` with a non-exportable key; auth: Kubernetes JWT or AppRole |
+| `openbao-kv2` | works | OpenBao or Vault KV v2; code `plugin/store/openbao/`, tested against a dev server in CI |
+
+### `openbao-kv2` config
+
+No key here is a secret; secrets come from a file or an environment variable
+that the entry names. Unknown keys are errors.
+
+| Key | Meaning |
+|---|---|
+| `address` | `https://host[:port]`. Plain http only to this machine, or with `allow_plaintext: "true"` |
+| `mount` | the KV v2 mount |
+| `ca_file`, `namespace` | optional |
+| `auth` | `kubernetes-jwt`, `jwt`, `approle` or `token` (a person's own token) |
+| `auth_mount` | default `kubernetes`, `jwt`, `approle` |
+| `role`, `jwt_file` | JWT logins; `jwt_file` defaults to the pod's service account token, read again at every login |
+| `role_id`, `secret_id_file` or `secret_id_env` | AppRole |
+| `token_file` or `token_env` | `token` |
+| `transit_mount`, `hmac_key`, `hmac_key_version` | keyed fingerprints; the version is pinned (default 1), so rotating the transit key does not change every fingerprint |
+
+Behaviour worth knowing:
+- Rights needed per path: `read` + `update` on `<mount>/data/<path>`, `read` on
+  `<mount>/metadata/<path>`, `update` on `<transit>/hmac/<key>`.
+- A write reads the whole path first to keep the other fields, then writes with
+  the version it read. KV's `PATCH` would need one more right.
+- Redirects are refused: Go would send the token along. Point `address` at the
+  active node or a load balancer.
+- Server messages reach an error only if they are on a short list of known
+  phrases; anything else says "message withheld".
+- It logs in again after 2/3 of the token's life and revokes its own login
+  token when it closes.
 
 ## Provider
 

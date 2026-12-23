@@ -81,11 +81,11 @@ stateDiagram-v2
 |---|---|---|
 | plan | read every copy, canonicalise, fingerprint; all equal and equal to the registry | hold (drift), nothing written |
 | mint | provider API, or a human-step notice and wait | failed |
-| write | canonicalise + shape check, then CAS write each copy at the version read in plan | first copy: hold/failed; later: rollback |
+| write | canonicalise + shape check, then CAS write each path at the version read in plan | first copy: hold/failed; later: rollback |
 | refresh | each consumer's refresh | rollback |
 | verify | read back every copy; fingerprint must be the new one | rollback |
 | probe | provider probe with the new value | two_live: rollback; else broken (page) |
-| rollback | store rollback to the plan-time version, refresh, probe the old value | broken (page) |
+| rollback | molt's fields back to the plan-time version (CAS: someone else's later write is kept), refresh, probe the old value | broken (page) |
 | disable_old | provider disable, if it has one | warning, continue |
 | watch | until `watch_window`; provider last-used where known | old used: hold |
 | await_approval | a person runs `molt approve <id>` | waits |
