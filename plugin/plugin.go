@@ -28,6 +28,10 @@ var (
 	ErrUnavailable = errors.New("no usable answer")
 )
 
+// ErrRejected is returned by Provider.Probe when the provider clearly refused
+// the value (for example HTTP 401). Any other probe error means "don't know".
+var ErrRejected = errors.New("the provider rejected the value")
+
 // ErrUnsupported is returned by an operation a plugin does not offer. The
 // engine checks Capabilities first, so seeing it is a bug in the plugin.
 var ErrUnsupported = errors.New("operation not supported by this plugin")
@@ -58,6 +62,18 @@ type Metadata struct {
 	CASRequired bool
 	// DeleteVersionAfter is non-zero when the store deletes versions by age.
 	DeleteVersionAfter time.Duration
+}
+
+// NoWayBack says why this path could lose the old version before a rollback
+// needs it, or "" when it keeps it.
+func (m Metadata) NoWayBack() string {
+	switch {
+	case m.MaxVersions == 1:
+		return "max_versions is 1, so a write destroys the old value and there is no way back"
+	case m.DeleteVersionAfter != 0:
+		return "delete_version_after is set, so the old value can vanish before a rollback needs it"
+	}
+	return ""
 }
 
 // SecretStore holds credential copies. First implementation: OpenBao/Vault KV v2.
@@ -113,12 +129,19 @@ type Capabilities struct {
 type Provider interface {
 	Capabilities() Capabilities
 	Mint(ctx context.Context, cred CredentialRef) (Minted, error)
-	// Probe checks the value works, with no side effects.
+	// Probe checks the value works, with no side effects. It returns
+	// ErrRejected only when the provider clearly refused the value.
 	Probe(ctx context.Context, cred CredentialRef, value []byte) error
 	Disable(ctx context.Context, cred CredentialRef, providerID string) error
 	Delete(ctx context.Context, cred CredentialRef, providerID string) error
 	// LastUsed reports when the provider last saw the credential, if it knows.
 	LastUsed(ctx context.Context, cred CredentialRef, providerID string) (time.Time, bool, error)
+}
+
+// ProbeChecker is optional: a provider whose probe is set up in the registry
+// proves that the probe can say no.
+type ProbeChecker interface {
+	CheckProbe(ctx context.Context, cred CredentialRef) error
 }
 
 // ConsumerRef names one consumer and its plugin configuration.

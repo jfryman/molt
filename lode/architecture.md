@@ -116,14 +116,41 @@ only in memory; after a restart the engine reads it back from the first copy.
   `window` (working hours, so failures get eyes). Planned.
 - Drift check runs daily for every credential, `auto` or not.
 
-## Metrics (`/metrics`, planned)
+## Drift and verify
+
+`molt drift` reads every copy and compares fingerprints. `molt verify` does
+that, then probes the live value and looks at each path's metadata. Both only
+read, and both name a copy as `store:path#field` with its version.
+
+| Status | Means |
+|---|---|
+| `ok` | has the fingerprint the registry records |
+| `unrecorded` | copies agree, the registry has no fingerprint yet |
+| `drift` | another value; the note says if it is the previous one, or if every copy has it and the registry is behind |
+| `missing`, `malformed` | no such path or field; or not canonical, or the wrong shape |
+| `unreadable` | molt could not look (says why); not the same as drift |
+
+Without a recorded fingerprint the majority decides; without a majority every
+copy is `drift`. `verify` calls these problems too: the provider rejects a live
+value, the probe accepts a made-up one, or a path would lose the old version
+(`max_versions: 1`, `delete_version_after`).
+
+## Metrics
+
+`molt drift` and `molt verify` write them with `--metrics-file FILE` (one
+rename, so a scraper never sees half a file), for node_exporter's textfile
+collector. `/metrics` comes with `molt serve`. `state`, `runs_total` and
+`last_success` come with run state.
 
 | Metric | Labels | Meaning |
 |---|---|---|
 | `molt_rotation_age_seconds` | credential, provider | now - last rotation |
 | `molt_rotation_cadence_seconds` | credential, provider | configured cadence |
 | `molt_rotation_due_timestamp_seconds` | credential, provider | when it is due |
-| `molt_rotation_drift` | credential, copy | 1 if this copy's fingerprint disagrees |
+| `molt_rotation_drift` | credential, copy | 1 if this copy is drift, missing or malformed |
+| `molt_rotation_copy_checked` | credential, copy | 0 if molt could not look; then there is no drift sample |
+| `molt_rotation_probe_ok` | credential | 0 if the provider rejects the live value (`verify` only) |
+| `molt_rotation_checked_timestamp_seconds` | credential | last check; alert when it gets old |
 | `molt_rotation_state` | credential, state | 1 for the run's current state |
 | `molt_rotation_runs_total` | credential, outcome | done, rolled_back, hold, broken, failed |
 | `molt_rotation_last_success_timestamp_seconds` | credential | last `done` |
@@ -181,7 +208,7 @@ pushgateway and no `last_over_time` workarounds.
 |---|---|
 | `molt fingerprint --stdin` | compare, triage leaks; no store access needed |
 | `molt plan` | offline dry run from the registry |
-| `molt drift` / `verify` | read-only: fingerprints of every copy vs the registry (planned) |
+| `molt drift` / `verify` | read-only: fingerprints of every copy vs the registry; `verify` also probes |
 | `molt rotate <id> [--paste]` | one run from a laptop or a CronJob (planned) |
 | `molt serve` | scheduler + `/metrics` + `/healthz` + approve/paste endpoints (planned) |
 

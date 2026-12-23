@@ -21,6 +21,8 @@ type Descriptor struct {
 	Summary  string
 	Caps     Capabilities // providers only
 	Required []string
+	// ProbeKey is a config key that turns the probe on (Caps.Probe is false without it).
+	ProbeKey string
 	// Implemented is false while only the descriptor exists (skeleton).
 	Implemented bool
 }
@@ -35,13 +37,13 @@ var builtin = []Descriptor{
 	{Kind: KindProvider, Type: "gitlab-project-token", Summary: "GitLab project access token via the rotate API",
 		Caps: Capabilities{Mint: true, Probe: true, Delete: true, LastUsed: true}, Required: []string{"url", "project"}},
 	{Kind: KindProvider, Type: "manual", Summary: "anything else: a person mints, disables and deletes; molt writes, refreshes and tracks",
-		Caps: Capabilities{TwoLive: true}},
+		Caps: Capabilities{TwoLive: true}, ProbeKey: "probe_url", Implemented: true},
 
 	{Kind: KindConsumer, Type: "external-secrets", Summary: "External Secrets Operator force-sync, waits for the Secret to change", Required: []string{"namespace", "name"}},
 	{Kind: KindConsumer, Type: "k8s-rollout-restart", Summary: "kubectl rollout restart of a Deployment/StatefulSet/DaemonSet", Required: []string{"namespace", "kind", "name"}},
 	{Kind: KindConsumer, Type: "atlantis", Summary: "Atlantis/Terraform: re-render tfvars or drive a keeper MR through Atlantis", Required: []string{"repo"}},
 	{Kind: KindConsumer, Type: "webhook", Summary: "POST to a URL; 2xx = refreshed", Required: []string{"url"}},
-	{Kind: KindConsumer, Type: "none", Summary: "reads the store on every run; nothing to do"},
+	{Kind: KindConsumer, Type: "none", Summary: "reads the store on every run; nothing to do", Implemented: true},
 
 	{Kind: KindNotifier, Type: "slack", Summary: "Slack incoming webhook or bot message", Required: []string{"webhook_url_from"}},
 	{Kind: KindNotifier, Type: "alertmanager", Summary: "post alerts to Alertmanager's API", Required: []string{"url"}},

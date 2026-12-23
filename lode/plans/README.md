@@ -9,7 +9,7 @@
 | # | What | Done when |
 |---|---|---|
 | 1 (done) | `openbao-kv2` store: KV v2 read/CAS write/rollback/metadata, transit HMAC, JWT + AppRole login | integration test against an OpenBao dev server in CI |
-| 2 | `molt drift` + `molt verify` (read-only) with `molt_rotation_*` metrics | drift on a dev server is detected and named per copy |
+| 2 (done) | `molt drift` + `molt verify` (read-only) with `molt_rotation_*` metrics | drift on a dev server is detected and named per copy |
 | 3 | Run persistence + event log (JSON lines, trace ids) | a run survives a restart mid-watch |
 | 4 | `molt rotate <id> [--paste]` | the `manual` provider rotates end to end on a dev server |
 | 5 | `gitlab-pat` / `gitlab-project-token` providers + `external-secrets` and `k8s-rollout-restart` consumers | rotated against a GitLab test instance |

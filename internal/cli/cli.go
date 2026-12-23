@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +30,7 @@ const (
 	ExitError    = 1
 	ExitRejected = 2
 	ExitNotYet   = 3
+	ExitProblem  = 4
 	ExitUsage    = 64
 )
 
@@ -43,11 +45,19 @@ const usage = `molt: rotate static credentials next to your secret store.
 Usage:
   molt fingerprint --stdin [--shape REGEX | --registry FILE --provider NAME] [--len N] [--lookup]
   molt plan --registry FILE [--now RFC3339]
-  molt rotate | drift | verify | serve    (not implemented yet)
+  molt drift --registry FILE [--metrics-file FILE] [ID...]
+  molt verify --registry FILE [--metrics-file FILE] [ID...]
+  molt rotate | serve    (not implemented yet)
   molt version
 
 fingerprint reads the value from stdin only (never argv), prints its
 fingerprint, length and shape verdict, and never prints the value.
+
+drift reads every stored copy and names the ones that differ. verify does the
+same and also asks the provider whether the live value works. Both only read.
+
+Exit codes: 0 ok, 1 error or could not check, 2 value rejected, 3 not
+implemented, 4 drift or another problem found, 64 usage.
 `
 
 // Env is the process environment Run works against.
@@ -56,12 +66,16 @@ type Env struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Now    func() time.Time
+	Ctx    context.Context // cancelled on SIGINT/SIGTERM; default Background
 }
 
 // Run executes molt with args (without the program name) and returns the exit code.
 func Run(args []string, env Env) int {
 	if env.Now == nil {
 		env.Now = time.Now
+	}
+	if env.Ctx == nil {
+		env.Ctx = context.Background()
 	}
 	if len(args) == 0 {
 		fmt.Fprint(env.Stderr, usage)
@@ -72,7 +86,9 @@ func Run(args []string, env Env) int {
 		return cmdFingerprint(args[1:], env)
 	case "plan":
 		return cmdPlan(args[1:], env)
-	case "rotate", "drift", "verify", "serve", "approve":
+	case "drift", "verify":
+		return cmdCheck(args[0], args[1:], env)
+	case "rotate", "serve", "approve":
 		fmt.Fprintf(env.Stderr, "molt %s: not implemented yet (see lode/plans/README.md)\n", args[0])
 		return ExitNotYet
 	case "version", "--version":
@@ -82,20 +98,36 @@ func Run(args []string, env Env) int {
 		fmt.Fprint(env.Stdout, usage)
 		return ExitOK
 	}
-	fmt.Fprintf(env.Stderr, "molt: unknown command %q\n\n%s", args[0], usage)
+	fmt.Fprintf(env.Stderr, "molt: unknown command\n\n%s", usage)
 	return ExitUsage
+}
+
+// parse parses flags without ever repeating an argument: package flag would
+// print a value someone typed after the wrong flag.
+func parse(fs *flag.FlagSet, args []string, env Env) bool {
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(env.Stdout, usage)
+		return false
+	}
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "molt %s: bad arguments (not repeated here in case one is a secret); see molt help\n", fs.Name())
+		return false
+	}
+	return true
 }
 
 func cmdFingerprint(args []string, env Env) int {
 	fs := flag.NewFlagSet("fingerprint", flag.ContinueOnError)
-	fs.SetOutput(env.Stderr)
 	stdin := fs.Bool("stdin", false, "read the value from stdin (required)")
 	shapeExpr := fs.String("shape", "", "regex the whole value must match")
 	regPath := fs.String("registry", "", "registry file (for --provider and --lookup)")
 	provName := fs.String("provider", "", "take the shape from this registry provider")
 	n := fs.Int("len", fingerprint.DefaultSHA256Len, "hex characters to keep")
 	lookup := fs.Bool("lookup", false, "look the fingerprint up in the registry (current and previous)")
-	if err := fs.Parse(args); err != nil {
+	if !parse(fs, args, env) {
 		return ExitUsage
 	}
 	if fs.NArg() > 0 {
@@ -224,10 +256,9 @@ type PlanRow struct {
 
 func cmdPlan(args []string, env Env) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
-	fs.SetOutput(env.Stderr)
 	regPath := fs.String("registry", "", "registry file (required)")
 	nowStr := fs.String("now", "", "evaluate as of this RFC3339 time (default: now)")
-	if err := fs.Parse(args); err != nil {
+	if !parse(fs, args, env) {
 		return ExitUsage
 	}
 	if *regPath == "" {

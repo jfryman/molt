@@ -38,7 +38,7 @@ fingerprints, never values**. Decoding is strict: an unknown key (for example
 | `entropy` | `high` (default) or `low`; low requires `hmac` fingerprints |
 | `provider_id` | provider's non-secret id for the current credential |
 | `last_rotated` | RFC 3339; molt updates it with the fingerprints |
-| `fingerprint` | `kind` (sha256, hmac, pubkey), `len`, `current`, `previous` |
+| `fingerprint` | `kind` (sha256, hmac, pubkey), `len`, `current`, `previous`; `keyed_by`: the store whose transit key computes an hmac (needed only when several stores have an `hmac_key`) |
 | `copies[]` | `{store, path, field}`: every place the value lives |
 | `consumers[]` | `{type, config}`: every reader and how it refreshes |
 | `config` | provider-specific, non-secret |

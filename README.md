@@ -7,8 +7,8 @@ infrastructure still has to hold: provider tokens, GitLab tokens, cloud keys,
 generated passwords. It runs beside OpenBao/Vault and Atlantis, and it
 assumes rotations go wrong sometimes.
 
-> Status: **early design + core skeleton.** `molt fingerprint` and `molt plan`
-> work. Rotating real credentials (`molt rotate`, `molt serve`) is not built
+> Status: **early.** `molt fingerprint`, `molt plan`, `molt drift` and
+> `molt verify` work. Rotating real credentials (`molt rotate`, `molt serve`) is not built
 > yet. See [lode/plans/README.md](lode/plans/README.md).
 
 ## Why
