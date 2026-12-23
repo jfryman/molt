@@ -13,7 +13,8 @@ const (
 	Plan          State = "plan"           // read copies, check fingerprints agree with the registry
 	Mint          State = "mint"           // provider API mints, or a human step is requested
 	AwaitHuman    State = "await_human"    // waiting for a person to paste the new value
-	Write         State = "write"          // canonicalise, then check-and-set write every copy
+	Test          State = "test"           // provider says the new value works, before anything is written
+	Write         State = "write"          // check-and-set write of every copy
 	Refresh       State = "refresh"        // consumers pick up the new value
 	Verify        State = "verify"         // every copy reads back with the new fingerprint
 	Probe         State = "probe"          // provider says the new value works
@@ -33,20 +34,25 @@ const (
 
 // transitions is the whole state machine. Engine.Step refuses any move not
 // listed here, so the table is the reviewable contract.
+//
+// A run can be stopped at any point. The state it was in is stored, and the
+// next Step does that state's work again, so each one copes with work that was
+// already done.
 var transitions = map[State][]State{
 	Due:           {Plan},
 	Plan:          {Mint, Hold, Failed},
-	Mint:          {Write, AwaitHuman, Failed},
-	AwaitHuman:    {Write, AwaitHuman},
-	Write:         {Refresh, Hold, Rollback, Failed},
-	Refresh:       {Verify, Rollback},
-	Verify:        {Probe, Rollback},
+	Mint:          {Test, AwaitHuman, Failed, Broken},
+	AwaitHuman:    {Test, AwaitHuman},
+	Test:          {Write, Failed, Broken},
+	Write:         {Refresh, Hold, Rollback, Failed, Broken},
+	Refresh:       {Verify, Rollback, Broken},
+	Verify:        {Probe, Rollback, Broken},
 	Probe:         {Keep, Rollback, Broken},
 	Keep:          {DisableOld},
 	DisableOld:    {Watch},
-	Watch:         {Watch, AwaitApproval, DeleteOld, Hold},
-	AwaitApproval: {AwaitApproval, DeleteOld},
-	DeleteOld:     {Done, Hold},
+	Watch:         {Watch, AwaitApproval, DeleteOld, Hold, Rollback},
+	AwaitApproval: {AwaitApproval, DeleteOld, Rollback},
+	DeleteOld:     {DeleteOld, Done, Hold},
 	Rollback:      {RolledBack, Hold, Broken},
 }
 

@@ -10,9 +10,9 @@
 |---|---|---|
 | 1 (done) | `openbao-kv2` store: KV v2 read/CAS write/rollback/metadata, transit HMAC, JWT + AppRole login | integration test against an OpenBao dev server in CI |
 | 2 (done) | `molt drift` + `molt verify` (read-only) with `molt_rotation_*` metrics | drift on a dev server is detected and named per copy |
-| 3 | Run persistence + event log (JSON lines, trace ids) | a run survives a restart mid-watch |
+| 3 (done) | Run persistence + event log (JSON lines, trace ids) | a run survives a restart mid-watch |
 | 4 | `molt rotate <id> [--paste]` | the `manual` provider rotates end to end on a dev server |
-| 5 | `gitlab-pat` / `gitlab-project-token` providers + `external-secrets` and `k8s-rollout-restart` consumers | rotated against a GitLab test instance |
+| 5 | (use create + revoke instead of the rotate API where possible: it is two_live and closes the gap in architecture.md "Runs survive a restart") `gitlab-pat` / `gitlab-project-token` providers + `external-secrets` and `k8s-rollout-restart` consumers | rotated against a GitLab test instance |
 | 6 | `molt serve`: scheduler, `/metrics` (with exemplars), `/healthz`, approve/paste endpoints | runs in kind with the example alerts |
 | 7 | `molt policy`: store policies generated from the registry | output reviewed against D10 |
 | 8 | Notifiers: Slack, Alertmanager, webhook | each sends a fixture notice to a fake server |

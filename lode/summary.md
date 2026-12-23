@@ -21,7 +21,8 @@ lives in code or defaults.
 | `molt fingerprint --stdin` | works: canonical form, sha256 prefix, registry shape, `--lookup` |
 | `molt plan` | works: offline dry run over a registry (age, due/overdue, path per credential) |
 | Registry | strict YAML load + validation (unknown keys such as `value` are errors) |
-| State machine | `internal/rotation`: pure logic, tested with fakes (rollback, watch, approve, delete, drift, CAS) |
+| State machine | `internal/rotation`: probes the new value before it writes, rolls back, proves the old value dead |
+| Run state | `internal/runstate`: runs, locks and the staged new value in the secret store; killed at every point in tests |
 | Plugin interfaces | `plugin/`: SecretStore, Provider, Consumer, Notifier + a catalog of first types (descriptors only) |
 | `molt drift`, `molt verify` | work: name every copy that differs, probe the live value, write `molt_rotation_*` metrics to a file |
 | Real plugins | `manual` provider (HTTP probe), `none` consumer, `openbao-kv2` store: read, check-and-set write, rollback, metadata, transit HMAC, JWT and AppRole login |

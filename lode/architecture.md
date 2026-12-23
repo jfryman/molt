@@ -48,51 +48,93 @@ stateDiagram-v2
   [*] --> due
   due --> plan
   plan --> mint: fingerprints agree
-  plan --> hold: drift / report-only / not canonical
-  plan --> failed: read error
-  mint --> write: provider minted
+  plan --> hold: drift / report-only / no consumers / no way back
+  plan --> failed: read error, or the probe accepts anything
+  mint --> test: provider minted
   mint --> await_human: no mint API
-  await_human --> write: value pasted
-  write --> refresh: CAS write to every copy
-  write --> hold: CAS conflict on first copy
-  write --> rollback: later copy failed
-  write --> failed: rejected value
+  await_human --> test: good value pasted
+  test --> write: new value works
+  test --> failed: rejected, nothing written
+  write --> refresh: CAS write to every path
+  write --> hold: CAS conflict, nothing written
+  write --> rollback: later path failed
+  write --> failed: refused, nothing written
   refresh --> verify
   refresh --> rollback
   verify --> probe: every copy has new fp
   verify --> rollback
   probe --> keep: ok
-  probe --> rollback: fail, two_live
-  probe --> broken: fail, not two_live
+  probe --> rollback: rejected
   rollback --> rolled_back: old restored + probes ok
-  rollback --> hold: restored after CAS conflict
-  rollback --> broken: restore or old probe failed
+  rollback --> hold: someone else wrote a copy
+  rollback --> broken: restore or probe failed
   keep --> disable_old
   disable_old --> watch
-  watch --> hold: old used after rotation
+  watch --> hold: old used, or a copy changed
+  watch --> rollback: a person asks
   watch --> await_approval: window passed
   watch --> delete_old: window passed, auto_delete opt-in
+  await_approval --> rollback: a person asks
   await_approval --> delete_old: approved
-  delete_old --> done
-  delete_old --> hold: delete failed
+  delete_old --> done: old value is rejected
+  delete_old --> hold: delete refused, or a copy changed
 ```
+
+A provider that is not `two_live` has no way back: where the diagram says
+`rollback`, `hold` or `failed` after the mint, the run ends `broken` and pages.
 
 | Step | What happens | On failure |
 |---|---|---|
-| plan | read every copy, canonicalise, fingerprint; all equal and equal to the registry | hold (drift), nothing written |
+| plan | read every copy, canonicalise, fingerprint; all equal and equal to the registry; each path keeps old versions; the probe can say no | hold or failed, nothing written |
 | mint | provider API, or a human-step notice and wait | failed |
-| write | canonicalise + shape check, then CAS write each path at the version read in plan | first copy: hold/failed; later: rollback |
+| await_human | a pasted value that is malformed or equal to the old one is not taken; the run keeps waiting | waits |
+| test | the **new value is probed before anything is written** | failed, nothing written |
+| write | CAS write each path at the version read in plan | nothing written: hold/failed; later path: rollback |
 | refresh | each consumer's refresh | rollback |
 | verify | read back every copy; fingerprint must be the new one | rollback |
-| probe | provider probe with the new value | two_live: rollback; else broken (page) |
-| rollback | molt's fields back to the plan-time version (CAS: someone else's later write is kept), refresh, probe the old value | broken (page) |
+| probe | probe what the store now holds | rollback |
+| rollback | molt's fields back to the plan-time version (CAS: someone else's later write is kept), refresh, probe every path | broken (page) |
 | disable_old | provider disable, if it has one | warning, continue |
-| watch | until `watch_window`; provider last-used where known | old used: hold |
+| watch | until `watch_window`; copies still have the new value; provider last-used where known | hold |
 | await_approval | a person runs `molt approve <id>` | waits |
-| delete_old | provider delete, or a human-step notice | hold |
+| delete_old | copies checked again, provider delete or a human-step notice; then the **old value must be rejected** | hold, or waits |
 
-A run is persisted between steps (watch windows last days). The new value is
-only in memory; after a restart the engine reads it back from the first copy.
+"Don't know" decides nothing. When the store or the provider gives no usable
+answer, or molt is interrupted, the step ends with an error, the run stays in
+its state, and the next `molt resume` does that step again.
+
+## Runs survive a restart
+
+Run state lives in the secret store, under a path molt owns (`internal/runstate`):
+
+| Path | Holds |
+|---|---|
+| `<base>/runs/<credential>` | the run: state, fingerprints, versions, events; totals by outcome. Never a value |
+| `<base>/locks/<credential>` | who drives the run, until when (1 minute, renewed) |
+| `<base>/staged/<credential>` | **the new value**, from the paste or mint until every copy has it |
+
+- After each step the run is saved with check-and-set. A process killed in a
+  step leaves the state it was in, and the next one does that step again. Every
+  step copes with work that was already done: a write that is there is adopted,
+  a rollback skips paths that are back.
+- The new value is staged before the run moves on, and read back. The old one
+  stays in the copies' version history (plan refuses paths that would lose it).
+  So at every moment a working value can be had from the store.
+- One process per credential: the lock is taken with check-and-set. When it is
+  lost, the work's context ends, and a late save fails.
+- Staged values are destroyed with all versions once every copy has the new
+  value, or once the run ended with the old one in place. After `broken` they
+  stay, and a new run needs `--discard-staged`.
+
+**The one gap.** With a mint API that revokes the old value at once, molt can be
+killed after the provider did it and before the answer is staged. Then both are
+gone, and no client can prevent that. The next run sees it (the old value is
+rejected) and pages. Prefer create-then-revoke over a rotate call where a
+provider has both.
+
+Tests (`internal/runstate/kill_test.go`) stop a run at every point of every
+state, 135 cases against a real dev server, and check each time that a working
+value is reachable, that the lock holds, and that the next process finishes.
 
 ## Fingerprints
 
@@ -163,7 +205,7 @@ pushgateway and no `last_over_time` workarounds.
 | Span | Parent | Attributes |
 |---|---|---|
 | `molt.rotation` (root, one per run) | caller / none | `molt.credential`, `molt.provider`, `molt.provider.type`; at the end `molt.outcome`, `molt.old_fp`, `molt.new_fp` |
-| `molt.<state>` (`molt.plan`, `molt.mint`, `molt.write`, `molt.refresh`, `molt.verify`, `molt.probe`, `molt.rollback`, `molt.disable_old`, `molt.watch`, `molt.await_*`, `molt.delete_old`) | root | `molt.next_state`; span events `molt.rollback`, `molt.hold`, `molt.broken`, `molt.failed` with `molt.reason` |
+| `molt.<state>` (`molt.plan`, `molt.mint`, `molt.test`, `molt.write`, `molt.refresh`, `molt.verify`, `molt.probe`, `molt.rollback`, `molt.disable_old`, `molt.watch`, `molt.await_*`, `molt.delete_old`) | root | `molt.next_state`; span events `molt.rollback`, `molt.hold`, `molt.broken`, `molt.failed` with `molt.reason` |
 | `molt.consumer.refresh` (one per consumer) | `molt.refresh` or `molt.rollback` | `molt.consumer.type`, `molt.consumer.index` |
 
 - Plugins receive the state span's context, so their HTTP/store calls nest under it.
@@ -171,7 +213,7 @@ pushgateway and no `last_over_time` workarounds.
   its trace in one click.
 - `broken` and `failed` set the root span status to Error.
 - Runs last days (watch windows). A run resumed in another process gets a new
-  root span **linked** to the original trace id (`Engine.Resume`).
+  root span **linked** to the original trace id (`Engine.Resume`), and a process that stops while a run waits ends its root span (`molt.waiting_in`).
 - Configuration is the standard `OTEL_*` environment (`OTEL_EXPORTER_OTLP_ENDPOINT`,
   `OTEL_SERVICE_NAME`, headers, `OTEL_SDK_DISABLED`). With no endpoint set, molt
   uses the global no-op provider and exports nothing.

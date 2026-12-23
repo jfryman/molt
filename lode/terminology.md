@@ -10,6 +10,8 @@
 - **provider** - the system that issues the credential (an API or a console). Plugin type + registry instance.
 - **human step** - a provider with no mint API: molt asks a person to create the value and paste it on stdin.
 - **two_live** - old and new credential can both be valid at once. Needed for rollback.
+- **staged value** - the new value, kept in molt's own state path from paste or mint until every copy has it.
+- **lock** - the right to drive one credential's run; ends by itself a minute after its process dies.
 - **probe** - a cheap, side-effect-free check that a value works at the provider.
 - **watch window** - per-provider time between disabling and deleting the old credential.
 - **drift** - copies of one credential whose fingerprints disagree, or disagree with the registry.

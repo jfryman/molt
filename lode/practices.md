@@ -26,6 +26,8 @@
   Run them with `export MOLT_TEST_BAO="$(scripts/get-openbao.sh)"`; without it
   they are skipped. In CI a skip is a failure (`MOLT_TEST_REQUIRE_BAO=1`).
   The version and its checksum are pinned in the script and in `baotest.Version`.
+- A new side effect in the engine needs an `e.at("<state>:<what>")` kill point
+  behind it; the kill test finds it by itself.
 - State-machine changes need a test that walks the full path and checks
   every recorded transition is in the table (see `engine_test.go`).
 
