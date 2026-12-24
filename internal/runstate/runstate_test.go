@@ -343,3 +343,77 @@ func (a afterPut) PutDoc(ctx context.Context, p string, d any, cas int) (int, er
 	}
 	return v, err
 }
+
+// duringPut runs do while the staged value is on its way to the store, then
+// waits until the session has noticed.
+type duringPut struct {
+	Docs
+	do   func()
+	sess func() *Session
+}
+
+func (d duringPut) PutDoc(ctx context.Context, p string, doc any, cas int) (int, error) {
+	if !strings.Contains(p, "/staged/") {
+		return d.Docs.PutDoc(ctx, p, doc, cas)
+	}
+	// The store gets the write, whatever happens to the one who asked.
+	v, err := d.Docs.PutDoc(context.WithoutCancel(ctx), p, doc, cas)
+	d.do()
+	<-d.sess().Context().Done()
+	if ctx.Err() != nil {
+		return 0, errors.Join(plugin.ErrUnavailable, ctx.Err())
+	}
+	return v, err
+}
+
+// The session ends while the value is being staged. What stays in the store
+// depends on who may still need it.
+func TestStageCutOff(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state rotation.State // of the stored run, as the new holder left it
+		runID string
+		lost  bool // the lock went to someone else; otherwise a person pressed Ctrl-C
+		stays bool
+	}{
+		{"the run is past it", rotation.Watch, "1", true, false},
+		{"the run is over", rotation.Done, "1", true, false},
+		{"another run", rotation.Mint, "2", true, false},
+		{"the new holder may use it", rotation.Write, "1", true, true},
+		{"broken: it may be the only one that works", rotation.Broken, "1", true, true},
+		{"interrupted", rotation.Mint, "1", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := docs(t)
+			ctx, interrupt := context.WithCancel(context.Background())
+			defer interrupt()
+			s := &Store{Docs: kv, Base: "molt"}
+			var x *Session
+			do := interrupt
+			if tc.lost {
+				do = func() {
+					y := &Session{s: s, id: "c", version: x.version}
+					if err := y.Save(context.Background(), &rotation.Run{ID: tc.runID, State: tc.state}); err != nil {
+						t.Error(err)
+					}
+					x.cancel(ErrLost)
+				}
+			}
+			var err error
+			x, err = (&Store{Docs: duringPut{kv, do, func() *Session { return x }}, Base: s.Base}).Open(ctx, "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer x.Close()
+			err = x.Stage(x.Context(), "1", []byte(newVal), "")
+			if err == nil || errors.Is(err, ErrLost) != tc.lost {
+				t.Fatalf("Stage: %v", err)
+			}
+			var d stagedDoc
+			_, err = kv.GetDoc(context.Background(), "molt/staged/c", &d)
+			if stays := err == nil && d.Value == newVal; stays != tc.stays {
+				t.Fatalf("the value stays: %v, want %v (%v)", stays, tc.stays, err)
+			}
+		})
+	}
+}

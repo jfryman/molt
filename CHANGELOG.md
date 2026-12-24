@@ -29,6 +29,7 @@ All notable changes to molt are documented here. The format follows
 - A run stops when the registry entries it relies on change before it ends.
 
 ### Fixed
+- A molt that lost its lock, or was interrupted, right while it staged the new value could leave it in the state path, or remove one that the run still needed.
 - A molt that slept for longer than its lock could remove the next run's staged value, or leave one behind.
 - A lost or doubled answer of the store was taken for another molt, and could lock a credential for a minute.
 - A 404 or 403 from a proxy in front of the store was taken for the store's answer; a login that ended early for a refusal.
