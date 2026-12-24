@@ -65,6 +65,17 @@ func (s State) Terminal() bool {
 	return false
 }
 
+// StagedDone reports whether a run in this state no longer needs its staged
+// value: every copy has it, or the run ended with the old value in place.
+// After "broken" it is still needed, because it may be the only working one.
+func (s State) StagedDone() bool {
+	switch s {
+	case DisableOld, Watch, AwaitApproval, DeleteOld, Done, RolledBack, Hold, Failed:
+		return true
+	}
+	return false
+}
+
 // Allowed reports whether from -> to is a legal transition.
 func Allowed(from, to State) bool {
 	for _, t := range transitions[from] {

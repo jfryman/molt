@@ -463,20 +463,15 @@ func (e *Engine) Suspend(r *Run) {
 
 func snapshot(r *Run) string { b, _ := json.Marshal(r); return string(b) }
 
-// unstage removes the staged value once every copy has it, or once the run
-// ended with the old value in place. After "broken" it stays: it may be the
-// only working one.
+// unstage removes the staged value once the run no longer needs it.
 func (e *Engine) unstage(ctx context.Context, r *Run) {
-	if e.Persist == nil {
+	if e.Persist == nil || !r.State.StagedDone() {
 		return
 	}
-	switch r.State {
-	case DisableOld, Watch, AwaitApproval, DeleteOld, Done, RolledBack, Hold, Failed:
-		// Not worth stopping for: every later step, "molt resume" and the next
-		// run of this credential try again.
-		if err := e.Persist.Unstage(ctx, r.ID); err != nil {
-			e.notify(ctx, r, plugin.Warning, "molt's own staged copy of the new value is not removed yet: "+err.Error(), "molt resume "+r.CredentialID)
-		}
+	// Not worth stopping for: every later step, "molt resume" and the next run
+	// of this credential try again.
+	if err := e.Persist.Unstage(ctx, r.ID); err != nil {
+		e.notify(ctx, r, plugin.Warning, "molt's own staged copy of the new value is not removed yet: "+err.Error(), "molt resume "+r.CredentialID)
 	}
 }
 

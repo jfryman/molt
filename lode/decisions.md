@@ -147,6 +147,15 @@ have to read the whole file. molt replaces the four values where they stand,
 then reads the result: anything else that changed is a refusal. The push goes
 through `git`, with the rights of who runs it: no forge token, no API client.
 
+## D28. A write of the new value is never cut off (2026-12-24)
+Losing the lock ends the work's context, and that used to end a staging write
+too, after the store had taken it. molt then saw "no answer" and left the new
+value in its own path. So the write and its read-back get 10 seconds of their
+own. Afterwards molt takes the value away only when the lock went to someone
+else *and* the stored run no longer needs it (`State.StagedDone`): the new
+holder may have found the value and rely on it. After Ctrl-C it stays, because
+`molt resume` uses it, and it may be the only one that works.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

@@ -338,7 +338,14 @@ func (x *Session) Stage(ctx context.Context, runID string, value []byte, provide
 	case err != nil && !errors.Is(err, plugin.ErrNotFound):
 		return err
 	}
-	_, perr := x.s.Docs.PutDoc(ctx, x.s.stagedPath(x.id), want, v)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// From here on an end of ctx cuts nothing off: a write whose answer nobody
+	// waited for may have left the value there with nobody to know.
+	cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	_, perr := x.s.Docs.PutDoc(cctx, x.s.stagedPath(x.id), want, v)
 	if perr != nil && !unsure(perr) {
 		return perr
 	}
@@ -349,7 +356,8 @@ func (x *Session) Stage(ctx context.Context, runID string, value []byte, provide
 	}
 	// Trust it only once it reads back.
 	cur = stagedDoc{}
-	if _, err = x.s.Docs.GetDoc(ctx, x.s.stagedPath(x.id), &cur); err != nil && perr == nil {
+	at, err := x.s.Docs.GetDoc(cctx, x.s.stagedPath(x.id), &cur)
+	if err != nil && perr == nil {
 		return err
 	}
 	if cur != want && errors.Is(perr, ErrLost) {
@@ -358,13 +366,26 @@ func (x *Session) Stage(ctx context.Context, runID string, value []byte, provide
 	if cur != want {
 		return errors.Join(errors.New("the staged value did not read back"), perr)
 	}
-	if err := x.Held(); err != nil {
-		// It fell asleep in between. Take the value away again.
-		cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer stop()
-		return errors.Join(err, x.s.Docs.DestroyDoc(cctx, x.s.stagedPath(x.id), v+1))
+	err = x.Held()
+	if errors.Is(err, ErrLost) {
+		// It fell asleep in between, and someone else went on.
+		return errors.Join(err, x.takeBack(cctx, runID, at))
 	}
-	return nil
+	return err // interrupted by a person: the value stays, "molt resume" uses it
+}
+
+// takeBack removes a value that this process staged too late, up to version at.
+// While the run it belongs to may still need it, it stays: the new holder may
+// have found it already, and removes it when the run no longer needs it.
+func (x *Session) takeBack(ctx context.Context, runID string, at int) error {
+	rec, err := x.s.Peek(ctx, x.id)
+	if err != nil {
+		return fmt.Errorf("a value may be left in %s: %w", x.s.stagedPath(x.id), err)
+	}
+	if rec.Run != nil && rec.Run.ID == runID && !rec.Run.State.StagedDone() {
+		return nil
+	}
+	return x.s.Docs.DestroyDoc(ctx, x.s.stagedPath(x.id), at)
 }
 
 // Staged implements rotation.Persister.

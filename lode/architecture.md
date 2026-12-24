@@ -141,7 +141,7 @@ does then is stopped in three ways:
 |---|---|
 | write a copy, or put one back | the version check: whoever took over has written that path, so its version moved on. A rollback writes *every* path of the run for this reason, also one that never got the new value |
 | save the run, take or renew the lock, stage a value | the version check |
-| stage a value it already had | molt asks for the lock before and after, and takes the value away again |
+| stage a value it already had | molt asks for the lock before and after, and takes the value away again, unless the run may still need it ([D28](decisions.md)) |
 | destroy the staged value | it names versions, and version numbers are never used twice |
 | ask the provider for something, or refresh a reader | molt asks "do I still hold the lock?" right before, by the clock on the wall (Go's monotonic clock stands still while a machine sleeps) |
 
