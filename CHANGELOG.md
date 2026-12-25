@@ -23,6 +23,7 @@ All notable changes to molt are documented here. The format follows
 - A credential that molt made in a run that was rolled back or called off is deleted again.
 - `molt rollback` also calls off a run that has not written anything yet, or that stopped half way.
 - Rotation state machine (pure logic, tested with fakes); plugin interfaces and catalog.
+- `molt serve`, read-only: age, drift and the state of runs as Prometheus metrics on `/metrics`, `/healthz`, and tested example alerts.
 
 ### Changed
 - Policy: the staged value needs `update` on `<mount>/destroy/<base>/staged/<id>`, no longer `delete` on its metadata.

@@ -156,6 +156,15 @@ else *and* the stored run no longer needs it (`State.StagedDone`): the new
 holder may have found the value and rely on it. After Ctrl-C it stays, because
 `molt resume` uses it, and it may be the only one that works.
 
+## D29. `molt serve` begins read-only (2026-12-25)
+Seeing age and drift is useful from the first day, and harmless. Starting
+rotations by itself needs providers that have proven themselves, and more
+rights. So the first `serve` has a login that can only read, and its code gets
+only `Peek` of the run store, no way to open or change a run. The test runs it
+with exactly such a login. No authentication on the port: it offers paths,
+fingerprint states and dates, never values, and listens on this machine only
+unless told otherwise. *Push back if* the names of paths are sensitive too.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

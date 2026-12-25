@@ -38,6 +38,11 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
           timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
           go test -race -count=1 -timeout 15m ./...
+      - name: example alerts
+        run: >
+          docker run --rm --network none --entrypoint promtool -v "$PWD/examples/prometheus:/r:ro" -w /r
+          prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+          test rules alerts.test.yaml
       - name: build
         run: CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/molt
 

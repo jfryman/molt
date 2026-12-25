@@ -191,10 +191,15 @@ the 38 requests of a rotation in turn.
 ## Scheduler and cadence
 
 - Due at `last_rotated + cadence`; overdue at due + 7 days (`molt plan` today).
-- `molt serve` ticks (default 5 min), starts at most one run per provider at a
-  time, adds jitter, and only starts runs inside an optional per-provider
-  `window` (working hours, so failures get eyes). Planned.
-- Drift check runs daily for every credential, `auto` or not.
+- `molt serve` ticks (`--every`, 5 min). It reads the registry file and the
+  stored runs, and **starts nothing** ([D29](decisions.md)).
+- It checks the copies of every credential, `auto` or not, once a day
+  (`--check-every`), and also when the registry changed or a run started or
+  moved on. After a problem it looks again on the next tick; with `--verify`
+  after an hour, because asking a provider about a dead value over and over can
+  lock an account.
+- Planned: starting due runs, at most one per provider at a time, with jitter,
+  inside an optional per-provider `window` (working hours, so failures get eyes).
 
 ## Drift and verify
 
@@ -221,7 +226,7 @@ value, the probe accepts a made-up one, or a path would lose the old version
 `molt drift` and `molt verify` write them with `--metrics-file FILE` (one
 rename, so a scraper never sees half a file), for node_exporter's textfile
 collector; `molt status --metrics-file` writes the ones about runs without
-reading a copy. `/metrics` comes with `molt serve`.
+reading a copy. `molt serve` offers them all on `/metrics`.
 
 | Metric | Labels | Meaning |
 |---|---|---|
@@ -235,9 +240,16 @@ reading a copy. `/metrics` comes with `molt serve`.
 | `molt_rotation_state` | credential, state | 1 for the run's current state |
 | `molt_rotation_runs_total` | credential, outcome | done, rolled_back, hold, broken, failed |
 | `molt_rotation_last_success_timestamp_seconds` | credential | last `done` |
+| `molt_rotation_runs_readable` | credential | `serve`: 0 if the stored run could not be read on the last tick |
+| `molt_registry_ok` | | `serve`: 0 if the registry file cannot be used; the last good one stays in force |
+| `molt_build_info` | version | `serve`: always 1 |
 
 `molt serve` is long-running, so these are scraped, not pushed: no
-pushgateway and no `last_over_time` workarounds.
+pushgateway and no `last_over_time` workarounds. Ages are worked out at each
+scrape. What molt does not know has no sample: no age or drift before the stored
+run was read once, because without it a credential that molt rotated looks old
+and wrong. `/healthz` fails only when the loop stands still: a restart does not
+bring back a store.
 
 ## Tracing (OpenTelemetry, from day one)
 
@@ -261,16 +273,21 @@ pushgateway and no `last_over_time` workarounds.
   trace id, so a slow probe on a dashboard links to its trace.
 - Values never go into span names, attributes or events (tested).
 
-## Alerts (shipped as an example rules file, planned)
+## Alerts
+[examples/prometheus/alerts.yaml](../examples/prometheus/alerts.yaml), tested
+with `promtool` in CI (`alerts.test.yaml` beside it).
 
 | Alert | Fires when | Severity |
 |---|---|---|
-| `SecretRotationDue` | age > cadence | info |
+| `SecretRotationDue` | age > cadence, or no rotation on record | info |
 | `SecretRotationOverdue` | age > cadence + 7d | warning |
 | `SecretFingerprintDrift` | any `molt_rotation_drift == 1` for 30m | warning |
+| `SecretRejected` | the provider rejects the live value (`--verify`) | page |
 | `SecretRotationBroken` | a run ended `broken` | page |
 | `SecretRotationApprovalPending` | `await_approval` for > 3d | info |
-| `MoltDown` | `up{job="molt"} == 0` for 15m | warning |
+| `SecretUnchecked` | molt could not look for 2h, or has not for 2 days | warning |
+| `MoltRegistryBad` | `molt_registry_ok == 0` for 15m | warning |
+| `MoltDown` | `up{job="molt"}` is 0 or gone for 15m | warning |
 
 ## Audit trail
 
@@ -296,7 +313,7 @@ pushgateway and no `last_over_time` workarounds.
 | `molt rollback <id>` | a person goes back to the old value, until the approval |
 | `molt record <id> [--write \| --push <remote>]` | bring the registry up to date after a rotation: a diff, the file, or a branch with a merge request |
 | `molt status [<id>...]` | runs, events, next step, metrics |
-| `molt serve` | scheduler + `/metrics` + `/healthz` + approve/paste endpoints (planned) |
+| `molt serve` | stays up and only reads: `/metrics` + `/healthz` on `--listen` (this machine only by default). Starting runs and approve/paste endpoints: planned |
 
 ## Least privilege
 
@@ -305,6 +322,10 @@ pushgateway and no `last_over_time` workarounds.
 - **One store role per provider.** Each role can read/update only the registered
   paths of that provider's credentials, read their metadata, and call
   `transit/hmac/<key>`. No `list` on the mount, no `sys/`, no policy writes.
+- `molt serve` needs only `read`: on `data` of every copy and of
+  `<state path>/runs/*`, with `--verify` also on `metadata` of every copy (and
+  `update` on `transit/hmac/<key>` for hmac fingerprints). Give it a login of
+  its own, not the one that rotates.
 - `molt policy` (planned) prints those policies from the registry, so the
   access a credential grants is reviewed in the same change that adds it.
 - For real isolation run one `molt serve --providers <set>` per trust domain,

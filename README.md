@@ -10,8 +10,8 @@ assumes rotations go wrong sometimes.
 > Status: **early.** molt can rotate a credential that a person makes at the
 > provider ([how to](lode/rotate-one-credential.md)): it tests the new value,
 > writes it, watches, and goes back if it fails. So far that has run only
-> against test servers. Provider APIs, consumers that need a reload and
-> `molt serve` are next: [lode/plans/README.md](lode/plans/README.md).
+> against test servers. `molt serve` watches age and drift, and
+> starts no rotation by itself yet: [lode/plans/README.md](lode/plans/README.md).
 
 ## Why
 
@@ -61,6 +61,10 @@ molt plan --registry examples/homelab/registry.yaml
 
 # Which copies differ, and does the live value work? (reads your store)
 molt verify --registry registry.yaml
+
+# Stay up and offer age, drift and runs as Prometheus metrics (only reads).
+# Alerts to go with it: examples/prometheus/alerts.yaml
+molt serve --registry registry.yaml
 ```
 
 ## Docs

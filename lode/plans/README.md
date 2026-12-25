@@ -13,7 +13,8 @@
 | 3 (done) | Run persistence + event log (JSON lines, trace ids) | a run survives a restart mid-watch |
 | 4 (done) | `molt rotate <id> [--paste]` | the `manual` provider rotates end to end on a dev server |
 | 5 (done) | `gitlab-pat` / `gitlab-project-token` providers (create + revoke, D24); `external-secrets`, `k8s-rollout-restart`, `systemd-restart` consumers | provider tests against a real GitLab; consumers on kind in CI |
-| 6 | `molt serve`: scheduler, `/metrics` (with exemplars), `/healthz`, approve/paste endpoints | runs in kind with the example alerts |
+| 6a (done) | `molt serve`, read-only: `/metrics`, `/healthz`, example alerts | a process with a read-only login shows a rotation, a drift and a bad registry; alerts tested with promtool |
+| 6b | `molt serve` starts due runs: scheduler, exemplars, approve/paste endpoints | runs in kind with the example alerts |
 | 7 | `molt policy`: store policies generated from the registry | output reviewed against D10 |
 | 8 | Notifiers: Slack, Alertmanager, webhook | each sends a fixture notice to a fake server |
 | 9 | `dnsimple` provider (human step + `/whoami` probe), `atlantis` consumer (D11) | |

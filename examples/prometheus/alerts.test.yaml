@@ -1,0 +1,87 @@
+# promtool test rules alerts.test.yaml
+rule_files: [alerts.yaml]
+evaluation_interval: 5m
+tests:
+  # Time starts at 0. "fresh" is due in 30 days, "due" since a day at the
+  # evaluation, "late" since 8 days, "never" has no rotation on record.
+  - interval: 5m
+    input_series:
+      - {series: 'up{job="molt"}', values: '1x3000'}
+      - {series: 'molt_registry_ok', values: '1x3000'}
+      - {series: 'molt_rotation_due_timestamp_seconds{credential="fresh"}', values: '2592000x3000'}
+      - {series: 'molt_rotation_due_timestamp_seconds{credential="due"}', values: '691200x3000'}
+      - {series: 'molt_rotation_due_timestamp_seconds{credential="late"}', values: '86400x3000'}
+      - {series: 'molt_rotation_age_seconds{credential="fresh"}', values: '1x3000'}
+      - {series: 'molt_rotation_cadence_seconds{credential="fresh"}', values: '1x3000'}
+      - {series: 'molt_rotation_cadence_seconds{credential="never"}', values: '1x3000'}
+    alert_rule_test:
+      - eval_time: 9d
+        alertname: SecretRotationDue
+        exp_alerts:
+          - {exp_labels: {severity: info, credential: due}, exp_annotations: {summary: "due is due for a rotation (or molt knows of none)"}}
+          - {exp_labels: {severity: info, credential: never}, exp_annotations: {summary: "never is due for a rotation (or molt knows of none)"}}
+      - eval_time: 9d
+        alertname: SecretRotationOverdue
+        exp_alerts:
+          - {exp_labels: {severity: warning, credential: late}, exp_annotations: {summary: "late is overdue for a rotation by more than a week"}}
+      - {eval_time: 9d, alertname: MoltDown, exp_alerts: []}
+      - {eval_time: 9d, alertname: MoltRegistryBad, exp_alerts: []}
+      - {eval_time: 9d, alertname: SecretUnchecked, exp_alerts: []}
+  # A copy differs for 20 minutes, as in the middle of a rotation: nobody is
+  # told. Another one stays different.
+  - interval: 5m
+    input_series:
+      - {series: 'up{job="molt"}', values: '1x100'}
+      - {series: 'molt_rotation_drift{credential="a",copy="s:p#f"}', values: '1x4 0x96'}
+      - {series: 'molt_rotation_drift{credential="b",copy="s:q#f"}', values: '1x100'}
+    alert_rule_test:
+      - {eval_time: 20m, alertname: SecretFingerprintDrift, exp_alerts: []}
+      - eval_time: 1h
+        alertname: SecretFingerprintDrift
+        exp_alerts:
+          - exp_labels: {severity: warning, credential: b, copy: "s:q#f"}
+            exp_annotations:
+              summary: "s:q#f does not hold the expected value of b"
+              description: "Run `molt drift b`; it says what the copy has instead."
+  # molt cannot see: the store is away for "a", its check of "b" is old, the
+  # stored run of "c" is unreadable. And molt is gone altogether.
+  - interval: 5m
+    input_series:
+      - {series: 'molt_rotation_copy_checked{credential="a",copy="s:p#f"}', values: '0x1000'}
+      - {series: 'molt_rotation_checked_timestamp_seconds{credential="b"}', values: '0x1000'}
+      - {series: 'molt_rotation_runs_readable{credential="c"}', values: '0x1000'}
+      - {series: 'molt_registry_ok', values: '0x1000'}
+      - {series: 'molt_rotation_probe_ok{credential="d"}', values: '0x1000'}
+      - {series: 'molt_rotation_state{credential="e",state="broken"}', values: '1x1000'}
+      - {series: 'molt_rotation_state{credential="f",state="await_approval"}', values: '1x1000'}
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: SecretUnchecked
+        exp_alerts:
+          - {exp_labels: {severity: warning, credential: a, copy: "s:p#f"}, exp_annotations: {summary: "molt cannot check a"}}
+          - {exp_labels: {severity: warning, credential: b}, exp_annotations: {summary: "molt cannot check b"}}
+          - {exp_labels: {severity: warning, credential: c}, exp_annotations: {summary: "molt cannot check c"}}
+      - eval_time: 3d
+        alertname: MoltDown
+        exp_alerts:
+          - {exp_labels: {severity: warning, job: molt}, exp_annotations: {summary: "molt serve is not running, so no other alert here can fire"}}
+      - eval_time: 1h
+        alertname: MoltRegistryBad
+        exp_alerts:
+          - {exp_labels: {severity: warning}, exp_annotations: {summary: "molt cannot use its registry file and goes on with the last good one"}}
+      - eval_time: 5m
+        alertname: SecretRejected
+        exp_alerts:
+          - exp_labels: {severity: page, credential: d}
+            exp_annotations:
+              summary: "The provider rejects the live value of d"
+              description: "Its readers are failing or soon will be. Only with `molt serve --verify`."
+      - eval_time: 5m
+        alertname: SecretRotationBroken
+        exp_alerts:
+          - {exp_labels: {severity: page, credential: e, state: broken}, exp_annotations: {summary: "The last rotation of e ended broken: no value is known to work"}}
+      - {eval_time: 2d, alertname: SecretRotationApprovalPending, exp_alerts: []}
+      - eval_time: 3d
+        alertname: SecretRotationApprovalPending
+        exp_alerts:
+          - {exp_labels: {severity: info, credential: f, state: await_approval}, exp_annotations: {summary: "The old value of f still works and waits for `molt approve`"}}

@@ -27,7 +27,7 @@ lives in code or defaults.
 | `molt drift`, `molt verify` | work: name every copy that differs, probe the live value, write `molt_rotation_*` metrics to a file |
 | Real plugins | `manual` provider (HTTP probe), `none` consumer, `openbao-kv2` store: read, check-and-set write, rollback, metadata, transit HMAC, JWT and AppRole login |
 | `molt rotate`, `resume`, `approve`, `rollback`, `status` | work for the `manual` provider with `none` consumers: [rotate-one-credential.md](rotate-one-credential.md). Tested only on dev servers so far |
-| `serve` | not implemented; exit code 3 |
+| `molt serve` | read-only: age, drift, runs and (with `--verify`) probes as metrics, with [example alerts](../examples/prometheus/alerts.yaml). Starts no rotation yet |
 | Releases | none yet; GHCR image + signed tags later, same shape as the maintainer's other public repos |
 
 ## Where it came from
