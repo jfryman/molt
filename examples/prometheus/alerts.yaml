@@ -1,0 +1,64 @@
+# Example alerts for `molt serve`. Tested by alerts.test.yaml (promtool test rules).
+# Severities: info = look when you have time, warning = today, page = now.
+# MoltDown expects the scrape job to be called "molt".
+groups:
+  - name: molt
+    rules:
+      - alert: SecretRotationDue
+        expr: |
+          (molt_rotation_due_timestamp_seconds <= time() and molt_rotation_due_timestamp_seconds > time() - 7 * 86400)
+          or (molt_rotation_cadence_seconds unless on (credential) molt_rotation_age_seconds)
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $labels.credential }} is due for a rotation (or molt knows of none)"
+      - alert: SecretRotationOverdue
+        expr: molt_rotation_due_timestamp_seconds <= time() - 7 * 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.credential }} is overdue for a rotation by more than a week"
+      - alert: SecretFingerprintDrift
+        expr: molt_rotation_drift == 1
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.copy }} does not hold the expected value of {{ $labels.credential }}"
+          description: "Run `molt drift {{ $labels.credential }}`; it says what the copy has instead."
+      - alert: SecretRejected
+        expr: molt_rotation_probe_ok == 0
+        labels: {severity: page}
+        annotations:
+          summary: "The provider rejects the live value of {{ $labels.credential }}"
+          description: "Its readers are failing or soon will be. Only with `molt serve --verify`."
+      - alert: SecretRotationBroken
+        expr: molt_rotation_state{state="broken"} == 1
+        labels: {severity: page}
+        annotations:
+          summary: "The last rotation of {{ $labels.credential }} ended broken: no value is known to work"
+      - alert: SecretRotationApprovalPending
+        expr: molt_rotation_state{state="await_approval"} == 1
+        for: 3d
+        labels: {severity: info}
+        annotations:
+          summary: "The old value of {{ $labels.credential }} still works and waits for `molt approve`"
+      # The next three say that molt itself cannot see. Without them, silence looks like health.
+      - alert: SecretUnchecked
+        expr: |
+          molt_rotation_copy_checked == 0
+          or time() - molt_rotation_checked_timestamp_seconds > 2 * 86400
+          or molt_rotation_runs_readable == 0
+        for: 2h
+        labels: {severity: warning}
+        annotations:
+          summary: "molt cannot check {{ $labels.credential }}"
+      - alert: MoltRegistryBad
+        expr: molt_registry_ok == 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "molt cannot use its registry file and goes on with the last good one"
+      - alert: MoltDown
+        expr: up{job="molt"} == 0 or absent(up{job="molt"})
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "molt serve is not running, so no other alert here can fire"

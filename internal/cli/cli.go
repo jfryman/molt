@@ -29,11 +29,11 @@ const (
 	ExitOK       = 0
 	ExitError    = 1
 	ExitRejected = 2
-	ExitNotYet   = 3
-	ExitProblem  = 4
-	ExitBusy     = 5
-	ExitBroken   = 6
-	ExitUsage    = 64
+	// 3 was "not implemented yet"
+	ExitProblem = 4
+	ExitBusy    = 5
+	ExitBroken  = 6
+	ExitUsage   = 64
 )
 
 // OverdueGrace is how long after its due date a credential counts as overdue.
@@ -55,7 +55,7 @@ Usage:
   molt rollback ID --registry FILE
   molt status --registry FILE [--metrics-file FILE] [ID...]
   molt record ID --registry FILE [--write | --push REMOTE [--base BRANCH] [--merge-request]]
-  molt serve    (not implemented yet)
+  molt serve --registry FILE [--listen ADDR] [--every 5m] [--check-every 24h] [--verify]
   molt version
 
 fingerprint reads the value from stdin only (never argv), prints its
@@ -76,11 +76,15 @@ record brings the registry up to date after a rotation: fingerprints, date and
 the provider's id, nothing else. It shows the change, makes it (--write), or
 pushes it to a git remote as a branch, with a merge request on GitLab.
 
+serve stays up and only reads: ages and runs every few minutes, every copy once
+a day (--verify: the provider too). It offers them as Prometheus metrics on
+/metrics and starts no rotation.
+
 MOLT_REGISTRY can name the registry file instead of --registry.
 
-Exit codes: 0 ok or waiting, 1 error or could not check, 2 value rejected, 3 not
-implemented, 4 a problem was found or the run did not succeed, 5 busy: another
-molt or an open run, 6 broken: a consumer may be down, 64 usage.
+Exit codes: 0 ok or waiting, 1 error or could not check, 2 value rejected, 4 a
+problem was found or the run did not succeed, 5 busy: another molt or an open
+run, 6 broken: a consumer may be down, 64 usage.
 `
 
 // Env is the process environment Run works against.
@@ -122,8 +126,7 @@ func Run(args []string, env Env) int {
 	case "record":
 		return cmdRecord(args[1:], env)
 	case "serve":
-		fmt.Fprintf(env.Stderr, "molt %s: not implemented yet (see lode/plans/README.md)\n", args[0])
-		return ExitNotYet
+		return cmdServe(args[1:], env)
 	case "version", "--version":
 		fmt.Fprintln(env.Stdout, "molt", Version)
 		return ExitOK

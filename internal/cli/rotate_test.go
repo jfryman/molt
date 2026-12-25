@@ -138,7 +138,7 @@ func (l *lab) command(stdin, killAt string, args ...string) (*exec.Cmd, *bytes.B
 		l.t.Fatal(err)
 	}
 	args = append(args, "--registry", l.reg)
-	if args[0] != "drift" && args[0] != "verify" && args[0] != "status" && args[0] != "record" {
+	if args[0] != "drift" && args[0] != "verify" && args[0] != "status" && args[0] != "record" && args[0] != "serve" {
 		args = append(args, "--event-log", l.log)
 	}
 	for _, a := range args {
