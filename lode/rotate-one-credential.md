@@ -94,7 +94,7 @@ into the registry as `current`.
 | `hold` | copies disagree, or someone else wrote one; their write is kept | look at the reason, fix, start again |
 | `rolled_back` | the new value stopped working in place; the old one is back and works | find out why before you try again |
 | `broken` | neither value is known to work | act now, see below |
-| `stopped: ...` | the store or provider gave no answer, or you interrupted it | `molt resume status-page-token` |
+| `stopped: ...` | the store or provider gave no answer, or you interrupted it | what it says after `next:`, mostly `molt resume status-page-token`; an approval that stopped has to be given again |
 
 4. `molt record status-page-token --push origin --merge-request` records the new
    fingerprint in the registry ([registry.md](registry.md), "Who edits it").
@@ -107,6 +107,9 @@ into the registry as `current`.
   If you had recorded the new fingerprint already, `molt record` changes it back.
 - After the window: `molt resume status-page-token`, then
   `molt approve status-page-token`. There is no way back from here.
+  Where the provider can tell, the notice says when the old one was last used.
+  Think of readers that come rarely before you approve
+  ([plugins.md](plugins.md), "What last used is worth").
 - Remove the old credential at the provider, then run `molt resume
   status-page-token` once more. It ends `done` only when the provider rejects
   the old value.

@@ -130,8 +130,19 @@ What rotate has going for it: it needs no issuer. Without one, use `manual` with
 a probe on `/api/v4/personal_access_tokens/self`, and make the token by hand.
 
 Every project token has a bot user of its own, so the user name changes with
-each rotation. A use of the old token shows up a few minutes late, because
-GitLab does not store each one.
+each rotation.
+
+**What "last used" is worth.** Before the old token goes, molt asks GitLab when
+it was last used, in the watch window and again after the approval. No usable
+answer stops the run; a clear refusal (no such token, the issuer may not look)
+ends it in `hold`. Two things the answer cannot show:
+
+- **The last few minutes.** GitLab does not store each use, so a use shows up
+  minutes late or, if it is the only one, with an older time. A
+  `watch_window` of less than an hour proves little.
+- **A reader that comes rarely.** A monthly job leaves no trace in a week. Make
+  `watch_window` longer than the longest pause between two uses, and list every
+  reader in `consumers`.
 
 ### The `manual` probe
 

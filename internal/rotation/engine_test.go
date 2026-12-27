@@ -85,6 +85,7 @@ type fakeProvider struct {
 	mintValue string
 	bad       map[string]bool // values whose probe fails
 	lastUsed  time.Time
+	usedErr   error // LastUsed gives this instead of an answer
 	disabled  []string
 	deleted   []string
 	probed    []string
@@ -134,6 +135,9 @@ func (p *fakeProvider) Delete(_ context.Context, _ plugin.CredentialRef, id stri
 	return nil
 }
 func (p *fakeProvider) LastUsed(context.Context, plugin.CredentialRef, string) (time.Time, bool, error) {
+	if p.usedErr != nil {
+		return time.Time{}, false, p.usedErr
+	}
 	return p.lastUsed, !p.lastUsed.IsZero(), nil
 }
 
@@ -550,6 +554,79 @@ func TestOldStillUsedBlocksDelete(t *testing.T) {
 	h.advance(r)
 	if r.State != Hold || len(h.prov.deleted) != 0 {
 		t.Fatalf("want hold, got %s", r.State)
+	}
+}
+
+// The provider does not say when the old credential was last used. That is not
+// "nobody used it": nothing is deleted, and the run can go on later.
+func TestNoAnswerAboutLastUseStops(t *testing.T) {
+	down := fmt.Errorf("%w: HTTP 502", plugin.ErrUnavailable)
+	cases := map[string]struct {
+		auto  bool
+		reach func(h *harness, r *Run) // up to the step that must stop
+		in    State
+	}{
+		"window over":             {false, func(h *harness, r *Run) { h.now = h.now.Add(8 * 24 * time.Hour) }, Watch},
+		"window over, automatic":  {true, func(h *harness, r *Run) { h.now = h.now.Add(8 * 24 * time.Hour) }, Watch},
+		"in the window":           {false, func(h *harness, r *Run) { h.now = h.now.Add(time.Hour) }, Watch},
+		"approved without a wait": {false, func(h *harness, r *Run) { r.ApproveNow() }, Watch},
+		"approved": {false, func(h *harness, r *Run) {
+			h.now = h.now.Add(8 * 24 * time.Hour)
+			h.advance(r)
+			r.Approve()
+		}, AwaitApproval},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, "api", true, c.auto)
+			r := h.run()
+			c.reach(h, r)
+			h.prov.usedErr = down
+			for i := 0; i < 2; i++ { // asking again does not wear it down
+				err := h.eng.Advance(context.Background(), r)
+				if err == nil || !strings.Contains(err.Error(), "last used") || r.State != c.in {
+					t.Fatalf("want an error in %s that names the question, got %v in %s", c.in, err, r.State)
+				}
+			}
+			if len(h.prov.deleted) != 0 {
+				t.Fatal("deleted without knowing")
+			}
+			h.prov.usedErr = nil
+			h.now = h.now.Add(8 * 24 * time.Hour)
+			r.Approve()
+			h.advance(r)
+			if r.State != Done || len(h.prov.deleted) != 1 {
+				t.Fatalf("want done once the provider answers, got %s (%s)", r.State, path(r))
+			}
+		})
+	}
+}
+
+// A clear no (no such credential, no right to look) will not change by asking
+// again: the run ends and the old credential stays.
+func TestRefusedAnswerAboutLastUseHolds(t *testing.T) {
+	h := newHarness(t, "api", true, true)
+	r := h.run()
+	h.prov.usedErr = plugin.ErrDenied
+	h.now = h.now.Add(8 * 24 * time.Hour)
+	h.advance(r)
+	if r.State != Hold || len(h.prov.deleted) != 0 || !strings.Contains(r.Reason, "last used") {
+		t.Fatalf("want hold with the reason, got %s %q", r.State, r.Reason)
+	}
+}
+
+// Days can pass between the end of the window and the approval.
+func TestUseBeforeTheApprovalBlocksDelete(t *testing.T) {
+	h := newHarness(t, "api", true, false)
+	r := h.run()
+	h.now = h.now.Add(8 * 24 * time.Hour)
+	h.advance(r)
+	h.prov.lastUsed = h.now.Add(time.Hour)
+	h.now = h.now.Add(48 * time.Hour)
+	r.Approve()
+	h.advance(r)
+	if r.State != Hold || len(h.prov.deleted) != 0 {
+		t.Fatalf("want hold and no delete, got %s", r.State)
 	}
 }
 

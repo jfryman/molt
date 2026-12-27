@@ -98,15 +98,27 @@ func (p *Provider) Capabilities() plugin.Capabilities {
 
 // token is what GitLab says about a token.
 type token struct {
-	ID          int64      `json:"id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	UserID      int64      `json:"user_id"`
-	Active      bool       `json:"active"`
-	Revoked     bool       `json:"revoked"`
-	ExpiresAt   string     `json:"expires_at"`
-	LastUsedAt  *time.Time `json:"last_used_at"`
-	Value       string     `json:"token"`
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	UserID      int64   `json:"user_id"`
+	Active      bool    `json:"active"`
+	Revoked     bool    `json:"revoked"`
+	ExpiresAt   string  `json:"expires_at"`
+	LastUsedAt  lastUse `json:"last_used_at"`
+	Value       string  `json:"token"`
+}
+
+// lastUse tells "never used" (null) from an answer that leaves the field out.
+type lastUse struct {
+	said bool
+	at   *time.Time
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *lastUse) UnmarshalJSON(b []byte) error {
+	l.said = true
+	return json.Unmarshal(b, &l.at)
 }
 
 type apiError struct {
@@ -289,6 +301,9 @@ func (p *Provider) get(ctx context.Context, cred plugin.CredentialRef, id string
 		return t, err
 	}
 	err = p.asIssuer(func(tok []byte) error { return p.ask(ctx, path, tok, &t) })
+	if err == nil && strconv.FormatInt(t.ID, 10) != id {
+		err = fmt.Errorf("%w: asked about token %s, the answer is about something else", plugin.ErrUnavailable, id)
+	}
 	if err == nil && p.typ == TypePAT && strconv.FormatInt(t.UserID, 10) != cred.Config["user_id"] {
 		err = fmt.Errorf("token %s belongs to user %d and not %s", id, t.UserID, cred.Config["user_id"])
 	}
@@ -371,8 +386,13 @@ func (p *Provider) Disable(context.Context, plugin.CredentialRef, string) error 
 // minutes, so a use right after the rotation shows up late.
 func (p *Provider) LastUsed(ctx context.Context, cred plugin.CredentialRef, id string) (time.Time, bool, error) {
 	t, err := p.get(ctx, cred, id)
-	if err != nil || t.LastUsedAt == nil {
+	switch {
+	case err != nil:
 		return time.Time{}, false, err
+	case !t.LastUsedAt.said:
+		return time.Time{}, false, errors.New("GitLab's answer has no last_used_at")
+	case t.LastUsedAt.at == nil: // never used
+		return time.Time{}, false, nil
 	}
-	return *t.LastUsedAt, true, nil
+	return *t.LastUsedAt.at, true, nil
 }

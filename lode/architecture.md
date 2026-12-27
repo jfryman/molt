@@ -77,6 +77,7 @@ stateDiagram-v2
   watch --> delete_old: window passed, auto_delete opt-in
   await_approval --> rollback: a person asks
   await_approval --> delete_old: approved
+  await_approval --> hold: old used since
   delete_old --> done: old value is rejected
   delete_old --> hold: delete refused, or a copy changed
 ```
@@ -101,8 +102,8 @@ A provider that is not `two_live` has no way back: where the diagram says
 | probe | probe what the store now holds | rollback |
 | rollback | molt's fields back to the plan-time version (CAS: someone else's later write is kept), refresh, probe every path | broken (page) |
 | disable_old | provider disable, if it has one | warning, continue |
-| watch | until `watch_window`; copies still have the new value; provider last-used where known | hold |
-| await_approval | a person runs `molt approve <id>` | waits |
+| watch | until `watch_window`; copies still have the new value; the provider shows no use of the old one since the rotation, where it can tell | hold; no answer: waits |
+| await_approval | a person runs `molt approve <id>`; then the last use is asked once more | hold; no answer: waits |
 | delete_old | copies checked again, provider delete or a human-step notice; then the **old value must be rejected** | hold, or waits |
 
 "Don't know" decides nothing. When the store or the provider gives no usable

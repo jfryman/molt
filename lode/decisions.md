@@ -165,6 +165,14 @@ with exactly such a login. No authentication on the port: it offers paths,
 fingerprint states and dates, never values, and listens on this machine only
 unless told otherwise. *Push back if* the names of paths are sensitive too.
 
+## D30. Not knowing who uses the old one stops the run (2026-12-27)
+molt asked for the last use before it removed the old credential, and went on
+when no answer came. That broke D18 in the one step without a way back. Now it
+stops and asks again at the next `molt resume`. It also asks after the approval,
+because that can come days after the window. *Push back if* a leaked credential
+must go although the provider cannot say who uses it: `--skip-watch` waits for
+the answer too.
+
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR
    to the registry repo (needs a narrow git identity; recommended: keeps git

@@ -136,6 +136,48 @@ func TestGitLabOldTokenStillInUse(t *testing.T) {
 	}
 }
 
+// GitLab is away when molt asks who still uses the old token.
+func TestGitLabNoAnswerAboutLastUse(t *testing.T) {
+	l, gl := newGitLabLab(t, "1s")
+	old := l.inUse()
+	l.molt("", ExitOK, "bot: watch", "rotate", "bot")
+	time.Sleep(1100 * time.Millisecond)
+	away := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, fmt.Sprintf("/access_tokens/%d", old.ID)) {
+			return false
+		}
+		fmt.Fprint(w, "{}")
+		return true
+	}
+	gl.Answer(away)
+	l.molt("", ExitError, "last used", "resume", "bot")
+	gl.Answer(nil)
+	l.molt("", ExitOK, "bot: await_approval", "resume", "bot")
+	gl.Answer(away)
+	if out := l.molt("", ExitError, "last used", "approve", "bot"); !strings.Contains(out, "next: molt approve bot") {
+		t.Errorf("does not say that the approval has to be given again\n%s", out)
+	}
+	if gl.Token(old.Value).Revoked {
+		t.Fatal("revoked without knowing who uses it")
+	}
+	gl.Answer(nil)
+	l.molt("", ExitOK, "the old credential is dead", "approve", "bot")
+}
+
+// After a leak the same, and the way on names --skip-watch.
+func TestGitLabNoAnswerAfterALeak(t *testing.T) {
+	l, gl := newGitLabLab(t, "30d")
+	old := l.inUse()
+	l.molt("", ExitOK, "bot: watch", "rotate", "bot")
+	gl.Answer(func(w http.ResponseWriter, r *http.Request) bool { w.WriteHeader(502); return true })
+	l.molt("", ExitError, "next: molt approve bot --skip-watch", "approve", "bot", "--skip-watch")
+	if gl.Token(old.Value).Revoked {
+		t.Fatal("revoked without an answer")
+	}
+	gl.Answer(nil)
+	l.molt("", ExitOK, "the old credential is dead", "approve", "bot", "--skip-watch")
+}
+
 // A wrong provider_id would make molt revoke somebody else's token.
 func TestGitLabWrongID(t *testing.T) {
 	l, gl := newGitLabLab(t, "1d")

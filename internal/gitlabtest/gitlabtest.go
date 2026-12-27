@@ -117,6 +117,13 @@ func (s *Server) Use(id int64, at time.Time) {
 	s.mu.Unlock()
 }
 
+// Answer sets Before while requests may still be under way.
+func (s *Server) Answer(f func(w http.ResponseWriter, r *http.Request) bool) {
+	s.mu.Lock()
+	s.Before = f
+	s.mu.Unlock()
+}
+
 // LoseNextAnswer closes the connection after the next request with this
 // method has done its work.
 func (s *Server) LoseNextAnswer(method string) {

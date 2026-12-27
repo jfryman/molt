@@ -51,7 +51,7 @@ var transitions = map[State][]State{
 	Keep:          {DisableOld},
 	DisableOld:    {Watch},
 	Watch:         {Watch, AwaitApproval, DeleteOld, Hold, Rollback},
-	AwaitApproval: {AwaitApproval, DeleteOld, Rollback},
+	AwaitApproval: {AwaitApproval, DeleteOld, Hold, Rollback},
 	DeleteOld:     {DeleteOld, Done, Hold},
 	Rollback:      {RolledBack, Hold, Broken},
 }

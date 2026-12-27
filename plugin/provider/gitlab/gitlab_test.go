@@ -276,6 +276,57 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+// Only a clear answer counts as "last used at" or "never used".
+func TestLastUsed(t *testing.T) {
+	ctx := context.Background()
+	for _, typ := range []string{TypePAT, TypeProject} {
+		s := gitlabtest.New()
+		defer s.Close()
+		p, cred := target{url: s.URL, admin: s.Admin, project: "p", user: "7"}.provider(t, typ)
+		m, err := p.Mint(ctx, cred)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, known, err := p.LastUsed(ctx, cred, m.ProviderID); err != nil || known {
+			t.Fatalf("never used: %v %v %v", at, known, err)
+		}
+		id, _ := strconv.ParseInt(m.ProviderID, 10, 64)
+		used := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+		s.Use(id, used)
+		if at, known, err := p.LastUsed(ctx, cred, m.ProviderID); err != nil || !known || !at.Equal(used) {
+			t.Fatalf("used: %v %v %v", at, known, err)
+		}
+
+		p.hc.Timeout = 50 * time.Millisecond
+		say := func(code int, body string) func(http.ResponseWriter, *http.Request) {
+			return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code); fmt.Fprint(w, body) }
+		}
+		for name, c := range map[string]struct {
+			h     func(http.ResponseWriter, *http.Request)
+			later bool // worth asking again
+		}{
+			"down":                {say(502, ""), true},
+			"slow":                {func(_ http.ResponseWriter, r *http.Request) { time.Sleep(150 * time.Millisecond) }, true},
+			"cut off":             {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+			"html with 200":       {say(200, "<html>"), true},
+			"empty object":        {say(200, "{}"), true},
+			"null":                {say(200, "null"), true},
+			"another token":       {say(200, `{"id":999,"user_id":7,"last_used_at":null}`), true},
+			"time is not a time":  {say(200, `{"id":`+m.ProviderID+`,"user_id":7,"last_used_at":"yesterday"}`), true},
+			"time is not there":   {say(200, `{"id":`+m.ProviderID+`,"user_id":7}`), false},
+			"no such token":       {say(404, `{"message":"404 Not Found"}`), false},
+			"issuer has no right": {say(403, `{"message":"403 Forbidden"}`), false},
+			"issuer is rejected":  {say(401, `{"message":"401 Unauthorized"}`), false},
+		} {
+			s.Answer(func(w http.ResponseWriter, r *http.Request) bool { c.h(w, r); return true })
+			_, known, err := p.LastUsed(ctx, cred, m.ProviderID)
+			if err == nil || known || errors.Is(err, plugin.ErrUnavailable) != c.later {
+				t.Errorf("%s, %s: known %v, error %v", typ, name, known, err)
+			}
+		}
+	}
+}
+
 func TestConfig(t *testing.T) {
 	good := map[string]string{"url": "https://git.example.test", "issuer_token_env": "X"}
 	if _, err := New(TypePAT, good); err != nil {
