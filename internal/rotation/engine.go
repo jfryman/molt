@@ -691,11 +691,11 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		} else if why != "" {
 			return e.hold(ctx, r, why)
 		}
-		if caps.LastUsed && r.OldProviderID != "" {
-			at, known, err := prov.LastUsed(ctx, credRef(r.CredentialID, c, r.OldProviderID), r.OldProviderID)
-			if err == nil && known && at.After(r.KeptAt) {
-				return e.hold(ctx, r, "old credential used at "+at.UTC().Format(time.RFC3339)+" after the rotation; delete blocked")
-			}
+		seen, why, err := e.oldUse(ctx, r, c, prov, caps)
+		if err != nil {
+			return err
+		} else if why != "" {
+			return e.hold(ctx, r, why)
 		}
 		if r.SkipWatch {
 			return e.move(r, AwaitApproval, "a person approved removing the old credential before the watch window ended")
@@ -706,7 +706,7 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		if pr.AutoDelete {
 			return e.move(r, DeleteOld, "watch window passed; provider opted in to auto_delete")
 		}
-		e.notify(ctx, r, plugin.Action, "watch window passed; approve removing the old credential", "molt approve "+r.CredentialID)
+		e.notify(ctx, r, plugin.Action, "watch window passed; "+seen+"; approve removing the old credential", "molt approve "+r.CredentialID)
 		r.AskedApproval = true
 		return e.move(r, AwaitApproval, "approval requested")
 
@@ -714,7 +714,14 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		if !r.Approved {
 			return e.move(r, AwaitApproval, "")
 		}
-		return e.move(r, DeleteOld, "approved")
+		// The approval can come days after the window.
+		seen, why, err := e.oldUse(ctx, r, c, prov, caps)
+		if err != nil {
+			return err
+		} else if why != "" {
+			return e.hold(ctx, r, why)
+		}
+		return e.move(r, DeleteOld, "approved; "+seen)
 
 	case DeleteOld:
 		return e.deleteOld(ctx, r, c, prov, caps)
@@ -1009,6 +1016,27 @@ func (e *Engine) changed(ctx context.Context, r *Run, c *registry.Credential) (s
 		}
 	}
 	return "", nil
+}
+
+// oldUse asks the provider when the old credential was last used. No answer is
+// an error and not "unused": the run stays where it is. why is set when the old
+// credential has to stay. seen says what is known, for the person who approves.
+func (e *Engine) oldUse(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) (seen, why string, err error) {
+	if !caps.LastUsed || r.OldProviderID == "" {
+		return "molt cannot see whether the old one is still used", "", nil
+	}
+	at, known, err := prov.LastUsed(ctx, credRef(r.CredentialID, c, r.OldProviderID), r.OldProviderID)
+	switch {
+	case err != nil && noAnswer(err):
+		return "", "", fmt.Errorf("asking the provider when the old credential was last used: %w", err)
+	case err != nil:
+		return "", "the provider does not say when the old credential was last used (" + err.Error() + "), so it stays", nil
+	case known && at.After(r.KeptAt):
+		return "", "old credential used at " + at.UTC().Format(time.RFC3339) + " after the rotation; delete blocked", nil
+	case known:
+		return "the provider shows no use of the old one since the rotation (last: " + at.UTC().Format(time.RFC3339) + ")", "", nil
+	}
+	return "the provider shows no use of the old one at all", "", nil
 }
 
 func (e *Engine) deleteOld(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) error {

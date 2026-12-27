@@ -140,7 +140,9 @@ type Provider interface {
 	// Disable and Delete may be called twice for the same id.
 	Disable(ctx context.Context, cred CredentialRef, providerID string) error
 	Delete(ctx context.Context, cred CredentialRef, providerID string) error
-	// LastUsed reports when the provider last saw the credential, if it knows.
+	// LastUsed reports when the provider last saw the credential; false means
+	// that it never did. Not knowing is an error (ErrUnavailable if asking again
+	// may help), because molt deletes the old credential on this answer.
 	LastUsed(ctx context.Context, cred CredentialRef, providerID string) (time.Time, bool, error)
 }
 

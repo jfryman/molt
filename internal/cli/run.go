@@ -269,13 +269,27 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 			err = cause
 		}
-		return say(ExitError, "stopped: %v\n    nothing is lost; next: molt resume %s", err, id)
+		return say(ExitError, "stopped: %v\n    nothing is lost; next: %s", err, again(name, skipWatch, r))
 	}
 	code := report(env, reg, r)
 	if name == "rollback" && (r.State == rotation.RolledBack || r.State == rotation.Failed) {
 		return ExitOK // this is what was asked for
 	}
 	return code
+}
+
+// again is what to type after a stop. A person's word (approve, rollback) is
+// stored with the step it belongs to, so when that step stopped, resume alone
+// would go on without it.
+func again(name string, skipWatch bool, r *rotation.Run) string {
+	switch {
+	case name == "approve" && r.State == rotation.Watch && skipWatch:
+		return "molt approve " + r.CredentialID + " --skip-watch"
+	case name == "approve" && (r.State == rotation.Watch || r.State == rotation.AwaitApproval),
+		name == "rollback" && r.State != rotation.Rollback:
+		return "molt " + name + " " + r.CredentialID
+	}
+	return "molt resume " + r.CredentialID
 }
 
 // report says where the run stands and picks the exit code.
