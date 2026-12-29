@@ -104,7 +104,8 @@ For a console-only provider molt waits after the approval until that is so.
 A probe sees one request, people see the rest: `molt rollback` works until the
 old credential is approved for removal. After a leak the watch window protects
 the wrong side, so `molt approve --skip-watch` ends it. Both are recorded in
-the run's events.
+the run's events. It ends only the wait: a credential that is in use needs one
+word more (D31).
 
 ## D21. Staged values are destroyed by version (2026-12-23)
 Deleting the whole path (metadata) resets the version count. A delete that
@@ -171,7 +172,35 @@ when no answer came. That broke D18 in the one step without a way back. Now it
 stops and asks again at the next `molt resume`. It also asks after the approval,
 because that can come days after the window. *Push back if* a leaked credential
 must go although the provider cannot say who uses it: `--skip-watch` waits for
-the answer too.
+the answer too. (It was pushed back: D31.)
+
+## D31. After a leak the old one goes even if it is in use (2026-12-29)
+The block on a credential that is in use protects a forgotten reader. After a
+leak the use can be the thief's, and then the block works for him: as long as he
+goes on, the token lives. molt cannot tell the two apart, a person can. So
+`--skip-watch` refuses as before, says when the old one was last used, and
+names the command that removes it all the same:
+`molt approve <id> --skip-watch --even-if-used --reason "WHY"`.
+
+- **Why a second flag** and not `--skip-watch` alone: molt itself names
+  `--skip-watch` when somebody approves too early, so it gets typed out of habit,
+  and would then cut off a reader that nobody thought of. The second flag alone,
+  or without a reason, does nothing.
+- **The new one first.** Right before the old one goes, every copy must hold the
+  new value and the provider must accept it. If not, nothing is removed and
+  nothing is stored: a run in its watch window can still go back.
+- **The answer about the last use does not decide here**, so a missing or
+  impossible one does not stop it (this narrows D30). It is asked for and
+  recorded, and "not known" is written as that, never as "not used".
+- **A `hold` is taken up** when the old credential is what it left over. Another
+  rotation would leave the leaked one alive, out of molt's sight. This is the
+  only way out of an ended run. `molt_rotation_runs_total` then counts both ends.
+- **Who** is the login and the machine molt ran under. That is what the machine
+  says, no proof. The reason is recorded, so one that holds the value itself is
+  refused.
+
+*Push back if* `molt serve` gets an endpoint for approvals: this word should then
+need a login of its own.
 
 ## Open questions for the maintainer (A/B)
 1. **Who writes fingerprints back after a rotation?** A) molt opens a PR/MR

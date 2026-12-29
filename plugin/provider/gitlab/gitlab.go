@@ -109,16 +109,20 @@ type token struct {
 	Value       string  `json:"token"`
 }
 
-// lastUse tells "never used" (null) from an answer that leaves the field out.
+// lastUse tells "never used" (null) from an answer that leaves the field out or
+// fills it with something else. That is no reason to refuse the whole answer:
+// the token can be revoked all the same.
 type lastUse struct {
 	said bool
+	bad  bool
 	at   *time.Time
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (l *lastUse) UnmarshalJSON(b []byte) error {
 	l.said = true
-	return json.Unmarshal(b, &l.at)
+	l.bad = json.Unmarshal(b, &l.at) != nil
+	return nil
 }
 
 type apiError struct {
@@ -391,6 +395,8 @@ func (p *Provider) LastUsed(ctx context.Context, cred plugin.CredentialRef, id s
 		return time.Time{}, false, err
 	case !t.LastUsedAt.said:
 		return time.Time{}, false, errors.New("GitLab's answer has no last_used_at")
+	case t.LastUsedAt.bad:
+		return time.Time{}, false, fmt.Errorf("%w: last_used_at in GitLab's answer is not a time", plugin.ErrUnavailable)
 	case t.LastUsedAt.at == nil: // never used
 		return time.Time{}, false, nil
 	}

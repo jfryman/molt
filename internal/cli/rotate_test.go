@@ -368,6 +368,19 @@ func TestLeakedCredentialSkipsTheWatch(t *testing.T) {
 	l.molt("", ExitOK, "bot: done", "resume", "bot")
 }
 
+// A console-only provider tells nothing about the last use and removes nothing by
+// itself. By force molt says both, and still waits until the old one is dead.
+func TestForceWithAProviderThatTellsNothing(t *testing.T) {
+	l := newLab(t, "30d")
+	l.api.set(newVal, true)
+	l.molt(newVal, ExitOK, "bot: watch", "rotate", "bot", "--paste")
+	out := l.molt("", ExitOK, "bot: delete_old", force...)
+	l.wantIn(out, "molt cannot see whether the old one is still used: this provider does not tell", "still works: remove it at the provider")
+	l.molt("", ExitOK, "approved by force already", force...)
+	l.api.set(oldVal, false)
+	l.molt("", ExitOK, "the old credential is dead", force...)
+}
+
 // Some providers allow one value at a time: making the new one kills the old.
 func TestOldDiesWhenTheNewOneIsMade(t *testing.T) {
 	l := newLab(t, "1d")

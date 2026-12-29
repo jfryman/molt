@@ -41,7 +41,9 @@ plan -> mint -> test -> write (check-and-set) -> refresh consumers -> verify -> 
 - **Automatic by default, humans on failure.** Success is a log line. People
   hear about a failed probe, a rollback, a console-only provider, or a delete
   waiting for approval.
-- **Deletes need approval** unless a provider explicitly opts in.
+- **Deletes need approval** unless a provider explicitly opts in. A credential
+  that is still in use goes only by force, with a reason, and never before the
+  new one is proven to work.
 - **Least privilege.** One narrow store identity per provider, no
   mega-credential.
 - **Pluggable.** Four small interfaces: SecretStore, Provider, Consumer,
@@ -61,6 +63,11 @@ molt plan --registry examples/homelab/registry.yaml
 
 # Which copies differ, and does the live value work? (reads your store)
 molt verify --registry registry.yaml
+
+# After a leak: rotate, then remove the old one now, also if the thief still uses it.
+# Without the last two flags molt refuses to remove a credential that is in use.
+molt rotate gitlab-bot --registry registry.yaml
+molt approve gitlab-bot --registry registry.yaml --skip-watch --even-if-used --reason "in a public log"
 
 # Stay up and offer age, drift and runs as Prometheus metrics (only reads).
 # Alerts to go with it: examples/prometheus/alerts.yaml

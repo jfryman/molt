@@ -27,7 +27,7 @@ const (
 
 	Rollback   State = "rollback"    // restore the previous version everywhere
 	RolledBack State = "rolled_back" // terminal: old value restored and probed OK
-	Hold       State = "hold"        // terminal: refused to proceed, nothing changed (or restored)
+	Hold       State = "hold"        // terminal: refused to proceed; nothing changed, or restored, or only the old credential is left
 	Broken     State = "broken"      // terminal: consumers may be down; page
 	Failed     State = "failed"      // terminal: failed before anything was written
 )
@@ -54,9 +54,12 @@ var transitions = map[State][]State{
 	AwaitApproval: {AwaitApproval, DeleteOld, Hold, Rollback},
 	DeleteOld:     {DeleteOld, Done, Hold},
 	Rollback:      {RolledBack, Hold, Broken},
+	// Only by force, and only when the old credential is what is left: see Run.OldRemains.
+	Hold: {DeleteOld},
 }
 
-// Terminal reports whether no further step is possible.
+// Terminal reports whether the run has ended. Only a person's force takes one
+// up again, from Hold (Run.ApproveEvenIfUsed).
 func (s State) Terminal() bool {
 	switch s {
 	case Done, RolledBack, Hold, Broken, Failed:

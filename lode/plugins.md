@@ -72,7 +72,7 @@ Behaviour worth knowing:
 | `Probe(cred, value)` | side-effect free check; `ErrRejected` only when the provider clearly said no, anything else means "don't know" |
 | `CheckProbe(cred)` | optional: prove that the probe can say no |
 | `Disable` / `Delete(cred, id)` | retire the old credential |
-| `LastUsed(cred, id)` | when the provider last saw it, if known |
+| `LastUsed(cred, id)` | when the provider last saw it; "never" only if it says so, not knowing is an error |
 | `Identify(cred, value)` | optional: the provider's id of a value. molt then checks `provider_id` before it relies on it, or finds it out |
 
 `Disable`, `Delete` and a consumer's refresh can be asked for twice, or late by
@@ -135,7 +135,8 @@ each rotation.
 **What "last used" is worth.** Before the old token goes, molt asks GitLab when
 it was last used, in the watch window and again after the approval. No usable
 answer stops the run; a clear refusal (no such token, the issuer may not look)
-ends it in `hold`. Two things the answer cannot show:
+ends it in `hold`. All answers, and what molt makes of them, are in the table
+below. Two things the answer cannot show:
 
 - **The last few minutes.** GitLab does not store each use, so a use shows up
   minutes late or, if it is the only one, with an older time. A
@@ -143,6 +144,24 @@ ends it in `hold`. Two things the answer cannot show:
 - **A reader that comes rarely.** A monthly job leaves no trace in a week. Make
   `watch_window` longer than the longest pause between two uses, and list every
   reader in `consumers`.
+
+### What molt makes of an answer about the last use
+
+"By force" is `--skip-watch --even-if-used` ([D31](decisions.md)). It goes on in
+every row, and the run records what is said here. Only revoking can still stop
+it: a GitLab that is down or refuses that keeps the token, and molt says so.
+
+| Provider | It says | Without force | Said |
+|---|---|---|---|
+| GitLab | used after the rotation | `hold` | when, and when the rotation was |
+| GitLab | used before it, or never | goes on | that, and that a use in the last minutes may be missing |
+| GitLab | a time ahead of molt's clock | `hold` | that one of the two clocks is wrong |
+| GitLab | nothing usable: down, slow, cut off, about another token, a time that is no time | stops, asks again at the next command | "last used", with the fault |
+| GitLab | an answer without the time; no such token; may not look | `hold` | that it does not say, with its answer |
+| `manual` | it cannot be asked | goes on: a person approves, and removes the old one | "molt cannot see whether the old one is still used" |
+
+A clock of the provider that runs *behind* molt's cannot be seen in the answer: a
+use right after the rotation then looks like one before it.
 
 ### The `manual` probe
 

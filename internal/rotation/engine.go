@@ -99,6 +99,22 @@ type RefreshedReader struct {
 	At     time.Time `json:"at"`
 }
 
+// Forced is the record of a person's word that the old credential goes even if
+// somebody still uses it.
+type Forced struct {
+	At       time.Time `json:"at"`
+	By       string    `json:"by"` // the login and machine molt ran under
+	Reason   string    `json:"reason"`
+	LastUsed time.Time `json:"last_used,omitzero"` // by the provider's clock; zero: see LastUse
+	LastUse  string    `json:"last_use"`           // what the provider knew, or why that is not known
+}
+
+// NotRemoved says why an old credential that was to go by force is still
+// there. The run is where it was.
+type NotRemoved string
+
+func (n NotRemoved) Error() string { return string(n) + "; nothing was removed" }
+
 // Run is one rotation of one credential. It is what gets stored between
 // steps, so it holds fingerprints and versions, never a value.
 type Run struct {
@@ -128,6 +144,7 @@ type Run struct {
 	OldDisabled   bool              `json:"old_disabled,omitempty"`
 	SkipWatch     bool              `json:"skip_watch,omitempty"`    // a person approved before the window ended
 	WantRollback  bool              `json:"want_rollback,omitempty"` // a person asked for it
+	Forced        *Forced           `json:"forced,omitempty"`        // the old one goes even if it is in use
 	Conflict      bool              `json:"conflict,omitempty"`      // someone else wrote a copy during the run
 	Reason        string            `json:"reason,omitempty"`
 	Events        []Event           `json:"events"`
@@ -137,7 +154,8 @@ type Run struct {
 
 	newValue []byte // cache of the staged value
 	pasted   []byte
-	rejected string // why the last pasted value was not taken
+	rejected string  // why the last pasted value was not taken
+	force    *Forced // a person's word that the next step has to act on
 	stepCtx  context.Context
 	rootCtx  context.Context
 	root     trace.Span
@@ -158,6 +176,37 @@ func (r *Run) Approve() { r.Approved = true }
 // ApproveNow is Approve without waiting for the watch window, for a credential
 // that leaked.
 func (r *Run) ApproveNow() { r.Approved, r.SkipWatch = true, true }
+
+// ApproveEvenIfUsed makes the next step remove the old credential whether or not
+// somebody uses it: after a leak that may be the thief. It also takes up a run
+// that ended in hold with the old credential left over. The word is stored only
+// together with the step it allows, once the new credential is proven to work.
+func (r *Run) ApproveEvenIfUsed(by, reason string) error {
+	switch {
+	case by == "" || reason == "":
+		return errors.New("removing a credential that may be in use needs a name and a reason")
+	case r.State == DeleteOld && r.Forced != nil:
+		return nil // given already; carry on
+	case r.State == Watch, r.State == AwaitApproval, r.State == DeleteOld, r.OldRemains():
+		r.force = &Forced{By: by, Reason: reason}
+		return nil
+	}
+	return fmt.Errorf("a run in state %s has no old credential to remove", r.State)
+}
+
+// OldRemains reports whether the run ended in hold after the switch: the new
+// value was in place, and the old credential was left at the provider.
+func (r *Run) OldRemains() bool {
+	if r.State != Hold {
+		return false
+	}
+	for i := len(r.Events) - 1; i >= 0; i-- {
+		if ev := r.Events[i]; ev.To == Hold {
+			return ev.From == Watch || ev.From == AwaitApproval || ev.From == DeleteOld
+		}
+	}
+	return false
+}
 
 // AskRollback makes the next step go back to the old value. It is possible
 // until the old credential is approved for removal. Before the first write
@@ -223,7 +272,7 @@ func (e *Engine) Start(ctx context.Context, id string) (*Run, error) {
 // the original trace. For a run that has ended it only cleans up.
 func (e *Engine) Resume(ctx context.Context, r *Run) {
 	e.unstage(ctx, r) // in case the last process stopped right before it
-	if r.State.Terminal() {
+	if r.State.Terminal() && r.force == nil {
 		return
 	}
 	var opts []trace.SpanStartOption
@@ -416,7 +465,7 @@ func credRef(id string, c *registry.Credential, providerID string) plugin.Creden
 // root span, moves the run and saves it. The root span ends when the run is
 // terminal. After an error from saving, drop the run and load it again.
 func (e *Engine) Step(ctx context.Context, r *Run) error {
-	if r.State.Terminal() {
+	if r.State.Terminal() && r.force == nil {
 		return fmt.Errorf("rotation: state %s is terminal", r.State)
 	}
 	parent := ctx
@@ -589,6 +638,10 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 		}
 	}
 
+	if r.force != nil {
+		return e.force(ctx, r, c, prov, caps)
+	}
+
 	switch r.State {
 	case Due:
 		return e.move(r, Plan, "")
@@ -704,7 +757,7 @@ func (e *Engine) step(ctx context.Context, r *Run) error {
 			return e.move(r, Watch, "")
 		}
 		if pr.AutoDelete {
-			return e.move(r, DeleteOld, "watch window passed; provider opted in to auto_delete")
+			return e.move(r, DeleteOld, "watch window passed; provider opted in to auto_delete; "+seen)
 		}
 		e.notify(ctx, r, plugin.Action, "watch window passed; "+seen+"; approve removing the old credential", "molt approve "+r.CredentialID)
 		r.AskedApproval = true
@@ -1022,21 +1075,118 @@ func (e *Engine) changed(ctx context.Context, r *Run, c *registry.Credential) (s
 // an error and not "unused": the run stays where it is. why is set when the old
 // credential has to stay. seen says what is known, for the person who approves.
 func (e *Engine) oldUse(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) (seen, why string, err error) {
-	if !caps.LastUsed || r.OldProviderID == "" {
-		return "molt cannot see whether the old one is still used", "", nil
-	}
-	at, known, err := prov.LastUsed(ctx, credRef(r.CredentialID, c, r.OldProviderID), r.OldProviderID)
+	at, said, err := e.lastUse(ctx, r, c, prov, caps)
 	switch {
 	case err != nil && noAnswer(err):
 		return "", "", fmt.Errorf("asking the provider when the old credential was last used: %w", err)
 	case err != nil:
 		return "", "the provider does not say when the old credential was last used (" + err.Error() + "), so it stays", nil
-	case known && at.After(r.KeptAt):
-		return "", "old credential used at " + at.UTC().Format(time.RFC3339) + " after the rotation; delete blocked", nil
-	case known:
-		return "the provider shows no use of the old one since the rotation (last: " + at.UTC().Format(time.RFC3339) + ")", "", nil
+	case at.After(r.KeptAt):
+		return "", said + "; delete blocked", nil
 	}
-	return "the provider shows no use of the old one at all", "", nil
+	return said, "", nil
+}
+
+// lastUse is what the provider knows about the last use of the old credential,
+// and the same in words. An answer that is late or impossible is named as such.
+func (e *Engine) lastUse(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) (at time.Time, said string, err error) {
+	const blind = "molt cannot see whether the old one is still used: "
+	if !caps.LastUsed {
+		return at, blind + "this provider does not tell", nil
+	}
+	if r.OldProviderID == "" {
+		return at, blind + "it does not know the old one's id at the provider", nil
+	}
+	at, known, err := prov.LastUsed(ctx, credRef(r.CredentialID, c, r.OldProviderID), r.OldProviderID)
+	switch {
+	case err != nil:
+		return time.Time{}, "", err
+	case !known:
+		return time.Time{}, "the provider shows no use of the old one at all (a use in the last minutes may be missing)", nil
+	}
+	said = at.UTC().Format(time.RFC3339)
+	if now := e.now(); at.After(now) {
+		said += " (ahead of molt's clock, " + now.UTC().Format(time.RFC3339) + ": one of the two is wrong)"
+	}
+	if at.After(r.KeptAt) {
+		return at, "the provider shows the old credential used at " + said + ", after the rotation at " + r.KeptAt.UTC().Format(time.RFC3339), nil
+	}
+	return at, "the provider shows no use of the old one since the rotation (last: " + said + "; a use in the last minutes may be missing)", nil
+}
+
+// force lets the old credential go although somebody may use it. The new one
+// has to work right now. Until then nothing is stored, so the run stays where it
+// was and can still go back.
+func (e *Engine) force(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) error {
+	f := *r.force
+	if has, err := e.holdsValue(ctx, r, c, f.Reason); err != nil {
+		return fmt.Errorf("checking the reason for a secret value: %w", err)
+	} else if has {
+		return NotRemoved("the reason holds the credential's value, and it would be recorded; say it without")
+	}
+	if err := e.newWorks(ctx, r, c, prov, caps); err != nil {
+		return err
+	}
+	at, said, err := e.lastUse(ctx, r, c, prov, caps)
+	if err != nil {
+		// The answer would not change what the person decided. It is not "unused" either.
+		said = "it is not known when the old one was last used: " + err.Error()
+	}
+	f.At, f.LastUsed, f.LastUse = e.now(), at, said
+	proof := "the new one works"
+	if !caps.Probe {
+		proof = "the new one is in place, not tested"
+	}
+	r.Approved, r.SkipWatch, r.Forced, r.force = true, true, &f, nil
+	r.Reason, r.EndedAt = "", time.Time{} // of the hold, whose event stays
+	return e.move(r, DeleteOld, fmt.Sprintf("by force: the old credential goes even if it is in use, says %s, reason: %q; %s; %s", f.By, f.Reason, proof, said))
+}
+
+// newWorks proves that every copy has the new credential and that it works.
+func (e *Engine) newWorks(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) error {
+	if why, err := e.changed(ctx, r, c); err != nil {
+		return err
+	} else if why != "" {
+		return NotRemoved(why)
+	}
+	if !caps.Probe {
+		if !caps.Delete {
+			return nil // a person removes it, and molt has said that it tests nothing here
+		}
+		return NotRemoved("molt has no probe here, so it cannot prove that the new credential works")
+	}
+	err := e.probeStored(ctx, r, c, prov, r.NewProviderID)
+	switch {
+	case errors.Is(err, plugin.ErrRejected):
+		return NotRemoved("the new credential does not work (" + err.Error() + ")")
+	case err != nil:
+		return fmt.Errorf("probing the new credential: %w", err)
+	}
+	return nil
+}
+
+// holdsValue reports whether a text names the old or the new value.
+func (e *Engine) holdsValue(ctx context.Context, r *Run, c *registry.Credential, text string) (bool, error) {
+	shape := e.Registry.Providers[c.Provider].ShapeRegexp()
+	for _, w := range strings.Fields(text) {
+		words := append(strings.FieldsFunc(w, func(c rune) bool { return strings.ContainsRune("\"'`()<>[]{},;:=", c) }), w)
+		for _, w := range words {
+			for _, w := range []string{w, strings.TrimRight(w, ".!?")} {
+				canon, err := fingerprint.Canonicalize([]byte(w), shape)
+				if err != nil {
+					continue
+				}
+				got, err := e.fp(ctx, c, canon)
+				if err != nil {
+					return false, err
+				}
+				if got == r.OldFP || got == r.NewFP {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func (e *Engine) deleteOld(ctx context.Context, r *Run, c *registry.Credential, prov plugin.Provider, caps plugin.Capabilities) error {
@@ -1045,6 +1195,15 @@ func (e *Engine) deleteOld(ctx context.Context, r *Run, c *registry.Credential, 
 		return err
 	} else if why != "" {
 		return e.hold(ctx, r, why)
+	}
+	if r.Forced != nil {
+		// Days may have passed since the word was given.
+		var no NotRemoved
+		if err := e.newWorks(ctx, r, c, prov, caps); errors.As(err, &no) {
+			return e.hold(ctx, r, string(no)+", so molt leaves the old one alone")
+		} else if err != nil {
+			return err
+		}
 	}
 	did := "removing the old credential is a human step"
 	if caps.Delete && r.OldProviderID == "" {
