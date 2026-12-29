@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -655,11 +656,107 @@ func TestRollbackNeverOverwritesSomeoneElse(t *testing.T) {
 	}
 }
 
+// Force takes up a hold only when the old credential is what is left over.
+func TestForceTakesUpOnlyAHoldWithTheOldOneLeft(t *testing.T) {
+	used := func(h *harness, r *Run) { h.prov.lastUsed = h.now.Add(time.Hour); h.advance(r) }
+	for name, c := range map[string]struct {
+		before func(h *harness)
+		then   func(h *harness, r *Run)
+		in     State
+		ok     bool
+	}{
+		"old one used":  {nil, used, Hold, true},
+		"watching":      {nil, func(*harness, *Run) {}, Watch, true},
+		"never began":   {func(h *harness) { h.store.put("app/b", newVal) }, func(*harness, *Run) {}, Hold, false},
+		"gone back":     {nil, func(h *harness, r *Run) { _ = r.AskRollback(); h.advance(r) }, RolledBack, false},
+		"done":          {nil, func(h *harness, r *Run) { r.ApproveNow(); h.advance(r) }, Done, false},
+		"copy replaced": {nil, func(h *harness, r *Run) { h.store.put("app/b", oldVal); h.advance(r) }, Hold, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, "api", true, false)
+			if c.before != nil {
+				c.before(h)
+			}
+			r := h.run()
+			c.then(h, r)
+			if r.State != c.in {
+				t.Fatalf("test is about %s, got %s (%s)", c.in, r.State, r.Reason)
+			}
+			deleted := len(h.prov.deleted)
+			if err := r.ApproveEvenIfUsed("me", ""); err == nil {
+				t.Fatal("took it without a reason")
+			}
+			err := r.ApproveEvenIfUsed("me", "leaked")
+			if (err == nil) != c.ok {
+				t.Fatalf("allowed: %v, want %v", err == nil, c.ok)
+			}
+			if !c.ok {
+				return
+			}
+			h.eng.Resume(context.Background(), r)
+			if name == "copy replaced" { // looked at again, not trusted
+				var no NotRemoved
+				if err := h.eng.Advance(context.Background(), r); !errors.As(err, &no) || r.State != Hold || len(h.prov.deleted) != deleted {
+					t.Fatalf("want it refused and still held, got %v in %s", err, r.State)
+				}
+				h.store.put("app/b", newVal)
+			}
+			h.advance(r)
+			if r.State != Done || r.Forced == nil || len(h.prov.deleted) != deleted+1 {
+				t.Fatalf("got %s (%s)", r.State, path(r))
+			}
+			h.noValueLeaks(r)
+		})
+	}
+}
+
+// The word was given, the delete got no answer, and days later the new one is dead.
+func TestForceChecksTheNewOneAgainBeforeALateDelete(t *testing.T) {
+	h := newHarness(t, "api", true, false)
+	r := h.run()
+	if err := r.ApproveEvenIfUsed("me", "leaked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Step(context.Background(), r); err != nil || r.State != DeleteOld {
+		t.Fatalf("want delete_old, got %s: %v", r.State, err)
+	}
+	h.prov.bad[newVal] = true
+	h.advance(r)
+	if r.State != Hold || len(h.prov.deleted) != 0 || !strings.Contains(r.Reason, "the new credential does not work") {
+		t.Fatalf("want hold and nothing deleted, got %s %q", r.State, r.Reason)
+	}
+	h.prov.bad[newVal] = false
+	if err := r.ApproveEvenIfUsed("me", "leaked"); err != nil {
+		t.Fatal(err)
+	}
+	h.advance(r)
+	if r.State != Done {
+		t.Fatalf("got %s %q", r.State, r.Reason)
+	}
+}
+
+// A provider plugin that deletes but cannot probe proves nothing.
+func TestForceWithoutAProbe(t *testing.T) {
+	h := newHarness(t, "api", true, false)
+	r := h.run()
+	c := h.eng.Registry.Credentials["tok"]
+	var no NotRemoved
+	if err := h.eng.newWorks(context.Background(), r, c, h.prov, plugin.Capabilities{Delete: true, TwoLive: true}); !errors.As(err, &no) {
+		t.Fatalf("went on without a proof: %v", err)
+	}
+	if err := h.eng.newWorks(context.Background(), r, c, h.prov, plugin.Capabilities{TwoLive: true}); err != nil {
+		t.Fatalf("a person removes it here: %v", err)
+	}
+}
+
 func TestTransitionTable(t *testing.T) {
 	if Allowed(Probe, DeleteOld) || Allowed(Watch, Done) || Allowed(Plan, Write) {
 		t.Fatal("table allows a shortcut past a safety step")
 	}
 	for from, tos := range transitions {
+		if from == Hold && len(tos) == 1 && tos[0] == DeleteOld {
+			continue // only by force: TestForceTakesUpOnlyAHoldWithTheOldOneLeft
+		}
 		if from.Terminal() {
 			t.Fatalf("terminal state %s has transitions", from)
 		}

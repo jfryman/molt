@@ -91,7 +91,7 @@ into the registry as `current`.
 | `watch` | the new value is in every copy and works; the old one works too | go to section 3 |
 | `value not taken` | not pasted cleanly, or it is the old one; nothing changed | paste again, same command |
 | `failed` | the provider rejects the new value, or molt could not read something; nothing was written | fix it, start again |
-| `hold` | copies disagree, or someone else wrote one; their write is kept | look at the reason, fix, start again |
+| `hold` | copies disagree, or someone else wrote one; their write is kept | look at the reason, fix, start again. In section 3 it means that the old one is still there: do what `next:` says |
 | `rolled_back` | the new value stopped working in place; the old one is back and works | find out why before you try again |
 | `broken` | neither value is known to work | act now, see below |
 | `stopped: ...` | the store or provider gave no answer, or you interrupted it | what it says after `next:`, mostly `molt resume status-page-token`; an approval that stopped has to be given again |
@@ -116,8 +116,23 @@ into the registry as `current`.
 
 `molt status` shows where every credential is and what comes next.
 
-**After a leak**, do not wait for the window: `molt approve status-page-token
---skip-watch` right after step 2, remove the old one, `molt resume`.
+**After a leak**, do not wait for the window. Right after step 2:
+
+```sh
+molt approve status-page-token --skip-watch --even-if-used --reason "it was in a public log"
+```
+
+- It proves once more that the new one works. If not, nothing is removed.
+- It removes the old one although somebody still uses it: that may be the thief.
+  A reader you forgot is cut off too. The output says when the old one was last
+  used, as far as the provider knows; look there for who it was.
+- It says `done` when the provider rejects the old one. Where molt cannot remove
+  it by itself, it waits: remove it at the provider, `molt resume`.
+- With `--skip-watch` alone molt refuses when the old one was used after the
+  rotation, and the run ends in `hold`. The command above takes that run up. Do
+  not rotate again first: molt then no longer knows the leaked one.
+- The run keeps who gave the word, the reason and the last use. Leave the value
+  itself out of the reason.
 
 ## When it goes wrong
 

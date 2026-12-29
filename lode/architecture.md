@@ -78,9 +78,17 @@ stateDiagram-v2
   await_approval --> rollback: a person asks
   await_approval --> delete_old: approved
   await_approval --> hold: old used since
+  watch --> delete_old: by force, new value works
+  hold --> delete_old: by force, new value works, only the old one is left
   delete_old --> done: old value is rejected
   delete_old --> hold: delete refused, or a copy changed
 ```
+
+**By force** is `molt approve <id> --skip-watch --even-if-used --reason "WHY"`,
+for a leak: the old credential goes although somebody uses it
+([D31](decisions.md)). It needs a new credential that works at that moment, and
+works from `watch`, `await_approval`, and a `hold` that came after them. The same
+command again carries on after a stop, however far it got.
 
 `molt rollback` works in every state from `plan` to `await_approval`. Before
 the first write there is nothing to put back: the run is called off and ends
@@ -104,7 +112,7 @@ A provider that is not `two_live` has no way back: where the diagram says
 | disable_old | provider disable, if it has one | warning, continue |
 | watch | until `watch_window`; copies still have the new value; the provider shows no use of the old one since the rotation, where it can tell | hold; no answer: waits |
 | await_approval | a person runs `molt approve <id>`; then the last use is asked once more | hold; no answer: waits |
-| delete_old | copies checked again, provider delete or a human-step notice; then the **old value must be rejected** | hold, or waits |
+| delete_old | copies checked again (by force: the new value probed again too), provider delete or a human-step notice; then the **old value must be rejected** | hold, or waits |
 
 "Don't know" decides nothing. When the store or the provider gives no usable
 answer, or molt is interrupted, the step ends with an error, the run stays in
@@ -310,7 +318,8 @@ with `promtool` in CI (`alerts.test.yaml` beside it).
 | `molt drift` / `verify` | read-only: fingerprints of every copy vs the registry; `verify` also probes |
 | `molt rotate <id> [--paste]` | start a run and take it as far as it goes alone |
 | `molt resume [<id>...]` | carry on: after a crash, when a watch window ends, after a person removed the old credential. Without ids: every open run, so a timer can call it |
-| `molt approve <id> [--skip-watch]` | allow removing the old credential, after the window or (a leak) at once |
+| `molt approve <id> [--skip-watch]` | allow removing the old credential, after the window or at once; refused while it is in use |
+| `molt approve <id> --skip-watch --even-if-used --reason "WHY"` | after a leak: remove it although it is in use |
 | `molt rollback <id>` | a person goes back to the old value, until the approval |
 | `molt record <id> [--write \| --push <remote>]` | bring the registry up to date after a rotation: a diff, the file, or a branch with a merge request |
 | `molt status [<id>...]` | runs, events, next step, metrics |

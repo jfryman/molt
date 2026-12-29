@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/jfryman/molt/internal/metrics"
 	"github.com/jfryman/molt/internal/registry"
@@ -98,17 +100,58 @@ func (j *journal) Save(ctx context.Context, r *rotation.Run) error {
 	return nil
 }
 
+// runOpts are the flags of the commands that drive a run.
+type runOpts struct {
+	paste, discard        bool
+	skipWatch, evenIfUsed bool
+	reason                string
+}
+
+// check refuses half of a word to remove a credential that may be in use.
+func (o runOpts) check() error {
+	switch {
+	case o.evenIfUsed && (!o.skipWatch || o.reason == ""), !o.evenIfUsed && o.reason != "":
+		return errors.New(`--even-if-used works only as: --skip-watch --even-if-used --reason "WHY"; nothing was done`)
+	case len(o.reason) > 300 || strings.ContainsFunc(o.reason, unicode.IsControl):
+		return errors.New("--reason: one line of at most 300 bytes; nothing was done")
+	}
+	return nil
+}
+
+// forceCmd removes an old credential even if it is in use.
+func forceCmd(id string) string {
+	return "molt approve " + id + ` --skip-watch --even-if-used --reason "WHY"`
+}
+
+// whoami is the login and the machine this process runs under: what the machine
+// says, not a proof of who sat there.
+func whoami() string {
+	name := fmt.Sprint("uid ", os.Getuid())
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		name = u.Username
+	}
+	if s := os.Getenv("SUDO_USER"); s != "" && s != name {
+		name = s + " as " + name
+	}
+	if host, err := os.Hostname(); err == nil {
+		name += " on " + host
+	}
+	return name
+}
+
 func cmdRun(name string, args []string, env Env) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	regPath := fs.String("registry", "", "registry file")
 	logPath := fs.String("event-log", "", "append JSON lines to this file (- = stderr)")
-	paste, discard, skipWatch := new(bool), new(bool), new(bool)
+	var o runOpts
 	switch name {
 	case "rotate":
-		paste = fs.Bool("paste", false, "read the new value from stdin")
-		discard = fs.Bool("discard-staged", false, "drop the value a broken run left behind")
+		fs.BoolVar(&o.paste, "paste", false, "read the new value from stdin")
+		fs.BoolVar(&o.discard, "discard-staged", false, "drop the value a broken run left behind")
 	case "approve":
-		skipWatch = fs.Bool("skip-watch", false, "do not wait for the watch window")
+		fs.BoolVar(&o.skipWatch, "skip-watch", false, "do not wait for the watch window")
+		fs.BoolVar(&o.evenIfUsed, "even-if-used", false, "with --skip-watch and --reason: remove the old credential although somebody uses it")
+		fs.StringVar(&o.reason, "reason", "", "why, for the record of the run")
 	}
 	ids, ok := parseMixed(fs, args, env)
 	if !ok {
@@ -117,6 +160,10 @@ func cmdRun(name string, args []string, env Env) int {
 	say := func(code int, format string, a ...any) int {
 		fmt.Fprintf(env.Stderr, "molt "+name+": "+format+"\n", a...)
 		return code
+	}
+	o.reason = strings.TrimSpace(o.reason)
+	if err := o.check(); err != nil {
+		return say(ExitUsage, "%v", err)
 	}
 	if *regPath == "" {
 		return say(ExitUsage, "--registry is required")
@@ -149,7 +196,7 @@ func cmdRun(name string, args []string, env Env) int {
 	}
 	worst := ExitOK
 	for _, id := range ids {
-		code := runOne(name, id, reg, log, *paste, *discard, *skipWatch, len(ids) > 1, env)
+		code := runOne(name, id, reg, log, o, len(ids) > 1, env)
 		if code > worst {
 			worst = code
 		}
@@ -158,7 +205,7 @@ func cmdRun(name string, args []string, env Env) int {
 }
 
 // runOne drives one credential's run as far as it goes.
-func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, discard, skipWatch, many bool, env Env) int {
+func runOne(name, id string, reg *registry.Registry, log io.Writer, o runOpts, many bool, env Env) int {
 	say := func(code int, format string, a ...any) int {
 		fmt.Fprintf(env.Stderr, "molt "+name+": "+id+": "+format+"\n", a...)
 		return code
@@ -205,11 +252,11 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 	}
 	switch name {
 	case "rotate":
-		if open && !(paste && r.State == rotation.AwaitHuman) {
+		if open && !(o.paste && r.State == rotation.AwaitHuman) {
 			return say(ExitBusy, "a run is already open in state %s; next: %s", r.State, nextStep(r, env.Now()))
 		}
 		if !open {
-			if err := x.Prepare(ctx, discard); errors.Is(err, plugin.ErrUnavailable) {
+			if err := x.Prepare(ctx, o.discard); errors.Is(err, plugin.ErrUnavailable) {
 				return say(ExitError, "%v; nothing was started", err)
 			} else if err != nil {
 				return say(ExitProblem, "%v", err)
@@ -232,9 +279,18 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 		}
 	case "approve":
 		switch {
+		case r != nil && o.evenIfUsed:
+			if err := r.ApproveEvenIfUsed(whoami(), o.reason); err != nil {
+				return say(ExitProblem, "%v", err)
+			}
+			if f := r.Forced; f != nil && r.State == rotation.DeleteOld {
+				fmt.Fprintf(env.Stdout, "%s: approved by force already, %s by %s; carrying on\n", id, f.At.UTC().Format(time.RFC3339), f.By)
+			}
+		case r != nil && r.OldRemains():
+			return say(ExitProblem, "no open run; the last one ended in hold: %s\n    next: %s", r.Reason, nextStep(r, env.Now()))
 		case !open:
 			return say(ExitProblem, "no open run")
-		case r.State == rotation.Watch && skipWatch:
+		case r.State == rotation.Watch && o.skipWatch:
 			r.ApproveNow()
 		case r.State == rotation.Watch && env.Now().Before(r.WatchUntil):
 			return say(ExitProblem, "the watch window ends %s; approve after that, or use --skip-watch", r.WatchUntil.UTC().Format(time.RFC3339))
@@ -256,7 +312,7 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 	defer eng.Suspend(r)
 
 	err = eng.Advance(ctx, r)
-	if err == nil && paste && r.State == rotation.AwaitHuman {
+	if err == nil && o.paste && r.State == rotation.AwaitHuman {
 		// Ask only now: the copies are fine, so the value will not be wasted.
 		var v []byte
 		if v, err = readSecret(env); err == nil {
@@ -265,11 +321,19 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 			err = eng.Advance(ctx, r)
 		}
 	}
+	var no rotation.NotRemoved
+	if errors.As(err, &no) {
+		back := ""
+		if !r.State.Terminal() {
+			back = " (to go back to the old value: molt rollback " + id + ")"
+		}
+		return say(ExitProblem, "%v\n    next: put that right, then: %s%s", no, forceCmd(id), back)
+	}
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 			err = cause
 		}
-		return say(ExitError, "stopped: %v\n    nothing is lost; next: %s", err, again(name, skipWatch, r))
+		return say(ExitError, "stopped: %v\n    nothing is lost; next: %s", err, again(name, o, r))
 	}
 	code := report(env, reg, r)
 	if name == "rollback" && (r.State == rotation.RolledBack || r.State == rotation.Failed) {
@@ -281,9 +345,11 @@ func runOne(name, id string, reg *registry.Registry, log io.Writer, paste, disca
 // again is what to type after a stop. A person's word (approve, rollback) is
 // stored with the step it belongs to, so when that step stopped, resume alone
 // would go on without it.
-func again(name string, skipWatch bool, r *rotation.Run) string {
+func again(name string, o runOpts, r *rotation.Run) string {
 	switch {
-	case name == "approve" && r.State == rotation.Watch && skipWatch:
+	case o.evenIfUsed:
+		return forceCmd(r.CredentialID) // the same again, however far it got
+	case name == "approve" && r.State == rotation.Watch && o.skipWatch:
 		return "molt approve " + r.CredentialID + " --skip-watch"
 	case name == "approve" && (r.State == rotation.Watch || r.State == rotation.AwaitApproval),
 		name == "rollback" && r.State != rotation.Rollback:
@@ -335,6 +401,10 @@ func nextStep(r *rotation.Run, now time.Time) string {
 	case rotation.Done, rotation.RolledBack, rotation.Failed:
 		return ""
 	case rotation.Hold:
+		if r.OldRemains() {
+			return "find out why; the old credential still exists, and the next rotation will not come back to it." +
+				" After a leak, to remove it even if somebody uses it: " + forceCmd(id)
+		}
 		return "look at the reason, then rotate again"
 	case rotation.Broken:
 		return "check the provider and the consumers now"

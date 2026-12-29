@@ -51,7 +51,7 @@ Usage:
   molt verify --registry FILE [--metrics-file FILE] [ID...]
   molt rotate ID --registry FILE [--paste] [--discard-staged]
   molt resume --registry FILE [ID...]
-  molt approve ID --registry FILE [--skip-watch]
+  molt approve ID --registry FILE [--skip-watch [--even-if-used --reason "WHY"]]
   molt rollback ID --registry FILE
   molt status --registry FILE [--metrics-file FILE] [ID...]
   molt record ID --registry FILE [--write | --push REMOTE [--base BRANCH] [--merge-request]]
@@ -68,9 +68,13 @@ rotate starts a run and takes it as far as it can go alone. When a person has to
 make the new credential, --paste reads it from stdin (hidden on a terminal).
 resume carries on: after a crash, when a watch window ends, or when you removed
 an old credential. approve allows removing the old credential after the watch
-window (--skip-watch: now, after a leak). rollback goes back to the old value
-while that is possible. status shows runs and the next step. These commands
-write one JSON line per step to --event-log FILE ("-" for stderr).
+window (--skip-watch: now, after a leak). It refuses while the provider shows
+that somebody still uses the old one. After a leak that may be the thief: with
+--even-if-used and a --reason it goes all the same, once the new one is proven to
+work, also when the run has already ended in hold. The run records who and why.
+rollback goes back to the old value while that is possible. status shows runs
+and the next step. These commands write one JSON line per step to
+--event-log FILE ("-" for stderr).
 
 record brings the registry up to date after a rotation: fingerprints, date and
 the provider's id, nothing else. It shows the change, makes it (--write), or
